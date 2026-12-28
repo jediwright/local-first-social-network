@@ -147,7 +147,7 @@ If your PR surfaces something undocumented — a convention not written down, a 
 
 The relay runs on Fly.io as the app `local-first-social-relay`. Pushing to `main` does not deploy it: there is no deploy workflow in this repository. A deploy is a manual `fly deploy` run from the `relay/` directory by the maintainer, using the Fly CLI on the maintainer's machine. The image is built from `relay/Dockerfile` and `relay/package-lock.json` as they stand in the working tree at that moment, so deploy from a clean tree at a pushed commit.
 
-Each deploy restarts the relay. No data is lost, because the relay holds no durable state (S4-4), but connected clients drop and re-register their handles.
+Each deploy restarts the relay. No data is lost, because the relay holds no durable state (S4-4), but connected clients drop and re-register their handles, and two people who were syncing live send a new connection request to resume.
 
 To see what is running: `fly releases` lists deploys; `curl https://local-first-social-relay.fly.dev/health` shows status.
 

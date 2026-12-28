@@ -2,7 +2,7 @@
  * relay/test/smoke.mjs — regression check on the relay's message handling.
  *
  * Starts relay/server.js on a spare local port and exercises every message
- * type it handles, plus /health, handle release on disconnect, and the
+ * type it handles except SYNC_COMPLETE, plus /health, handle release on disconnect, and the
  * fromHandle check on connection requests.
  *
  * Run from the repository root, after `npm ci` in relay/:
@@ -60,7 +60,8 @@ try {
   ok('request routed to target', inc?.fromHandle === '@alice' && rt?.requestId === 'r1');
   a.send({ type: 'CONNECTION_REQUEST', fromHandle: '@alice', toHandle: '@nobody', requestId: 'r2' }); const f = await a.next('CONNECTION_REQUEST_FAILED'); ok('missing target -> TARGET_NOT_FOUND', f?.reason === 'TARGET_NOT_FOUND');
   b.send({ type: 'CONNECTION_ACCEPT', requestId: 'r1', fromHandle: '@alice', toHandle: '@bob' }); const acc = await a.next('CONNECTION_ACCEPTED'); ok('accept reaches requester', acc?.byHandle === '@bob');
-  b.send({ type: 'CONNECTION_REJECT', requestId: 'r3', fromHandle: '@alice', toHandle: '@bob' }); ok('reject reaches requester', !!(await a.next('CONNECTION_REJECTED')));
+  a.send({ type: 'CONNECTION_REQUEST', fromHandle: '@alice', toHandle: '@bob', requestId: 'r3' }); await b.next('CONNECTION_REQUEST_INCOMING');
+  b.send({ type: 'CONNECTION_REJECT', requestId: 'r3', fromHandle: '@alice', toHandle: '@bob' }); const rj = await a.next('CONNECTION_REJECTED'); ok('reject reaches requester', rj?.requestId === 'r3');
   a.send({ type: 'CRDT_UPDATE', toHandle: '@bob', payload: 'p'.repeat(200000) }); const cu = await b.next('CRDT_UPDATE', 3000); ok('CRDT_UPDATE relayed with fromHandle (200 KB)', cu?.fromHandle === '@alice' && cu?.payload?.length === 200000);
   a.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@bob' }); ok('CRDT_SYNC_OFFER relayed', !!(await b.next('CRDT_SYNC_OFFER')));
   b.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@alice' }); ok('CRDT_SYNC_ANSWER relayed', !!(await a.next('CRDT_SYNC_ANSWER')));
