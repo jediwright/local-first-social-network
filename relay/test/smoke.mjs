@@ -9,7 +9,7 @@
  *   node relay/test/smoke.mjs
  * Optional argument: the path to a relay directory to test instead.
  *
- * What a pass means: the message protocol behaves as it did before a change.
+ * What a pass means: the 23 checks below hold. Other protocol changes can still pass.
  * What a pass does not mean: it is not security evidence. It passes the same
  * way on vulnerable and fixed versions of `ws`. It does not cover fragmented
  * frames, close codes, payloads near the size limit, SYNC_COMPLETE, the

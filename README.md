@@ -163,7 +163,7 @@ then set `VITE_RELAY_URL=ws://localhost:8080` in `.env.local` and restart `npm r
 Five scripts, run from the repository root after `npm ci` at the root and in `relay/`. Each starts its own relay on a spare local port; none touches a deployed relay.
 
 ```bash
-node relay/test/smoke.mjs            # the relay answers each kind of message as expected
+node relay/test/smoke.mjs            # basic relay responses and forwarding (all message types except SYNC_COMPLETE)
 node relay/test/pairing.mjs          # which messages the relay forwards between two handles
 node relay/test/malformed-input.mjs  # the relay refuses malformed messages and keeps running
 node relay/test/payload-limit.mjs    # the 4 MiB message limit
