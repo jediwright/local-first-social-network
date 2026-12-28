@@ -6,6 +6,9 @@
  *   1. Handle registration — @handle → connection ID (ephemeral registry)
  *   2. Connection request routing — relay exits after handshake
  *   3. Channel discovery — presence broadcast, no content stored
+ *
+ * Log lines carry event types and counts only: no network address, no handle,
+ * and no text taken from a message or an error.
  */
 
 import { WebSocketServer, WebSocket } from 'ws';
@@ -82,9 +85,8 @@ const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
 const wss = new WebSocketServer({ server, maxPayload: MAX_PAYLOAD_BYTES });
 
-wss.on('connection', (socket, req) => {
-  const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress;
-  console.log(`[relay] client connected — ${ip}`);
+wss.on('connection', (socket) => {
+  console.log('[relay] client connected');
 
   socket.on('message', (raw) => {
     let msg;
@@ -106,22 +108,22 @@ wss.on('connection', (socket, req) => {
         case 'CONNECTION_REJECT':  connectionReject(socket, msg); break;
         case 'CHANNEL_JOIN':       channelJoin(socket, msg); break;
         case 'CHANNEL_LEAVE':      channelLeave(socket, msg); break;
-        case 'SYNC_COMPLETE':      syncComplete(socket, msg); break;
+        case 'SYNC_COMPLETE':      syncComplete(); break;
         case 'CRDT_SYNC_OFFER':    relayToHandle(socket, msg, msg.toHandle); break;
         case 'CRDT_SYNC_ANSWER':   relayToHandle(socket, msg, msg.toHandle); break;
         case 'CRDT_UPDATE':         relayToHandle(socket, msg, msg.toHandle); break;
         case 'PING':               send(socket, { type: 'PONG' }); break;
         default: sendError(socket, 'UNKNOWN_TYPE', `Unknown message type: ${msg.type}`);
       }
-    } catch (err) {
-      console.error('[relay] refused malformed message:', err.message);
+    } catch {
+      console.error('[relay] refused malformed message');
       sendError(socket, 'INVALID_PAYLOAD', 'Malformed message');
     }
   });
 
   socket.on('close', () => cleanup(socket));
   socket.on('error', (err) => {
-    console.error('[relay] socket error:', err.message);
+    console.error(`[relay] socket error: ${err.code || 'unknown'}`);
     cleanup(socket);
     // After any `ws` error (an oversize message, a frame that breaks the
     // protocol) the connection is unusable. Drop it now rather than reading
@@ -159,7 +161,7 @@ function handleRegister(socket, msg) {
   handleRegistry.set(normalized, socket);
   socketHandles.set(socket, normalized);
   send(socket, { type: 'HANDLE_REGISTERED', handle: normalized });
-  console.log(`[relay] registered: ${normalized} (total: ${handleRegistry.size})`);
+  console.log(`[relay] handle registered (total: ${handleRegistry.size})`);
 }
 
 function connectionRequest(socket, msg) {
@@ -188,7 +190,7 @@ function connectionRequest(socket, msg) {
 
   send(targetSocket, { type: 'CONNECTION_REQUEST_INCOMING', requestId, fromHandle: fromNorm });
   send(socket, { type: 'CONNECTION_REQUEST_ROUTED', requestId, toHandle: toNorm });
-  console.log(`[relay] routed: ${fromNorm} → ${toNorm}`);
+  console.log('[relay] request routed');
 }
 
 function connectionAccept(socket, msg) {
@@ -213,7 +215,7 @@ function connectionAccept(socket, msg) {
     acceptedPairs.add(pairKey(fromNorm, toNorm));
     send(requesterSocket, { type: 'CONNECTION_ACCEPTED', requestId, byHandle: toNorm, syncSignal: true });
   }
-  console.log(`[relay] accepted: ${fromNorm} ← ${toNorm} — exiting handshake path`);
+  console.log('[relay] request accepted — exiting handshake path');
 }
 
 function connectionReject(socket, msg) {
@@ -231,7 +233,7 @@ function connectionReject(socket, msg) {
   if (requesterSocket?.readyState === WebSocket.OPEN) {
     send(requesterSocket, { type: 'CONNECTION_REJECTED', requestId, byHandle: toNorm });
   }
-  console.log(`[relay] rejected: ${fromNorm} ← ${toNorm}`);
+  console.log('[relay] request rejected');
 }
 
 function channelJoin(socket, msg) {
@@ -259,9 +261,8 @@ function channelLeave(socket, msg) {
   }
 }
 
-function syncComplete(socket, msg) {
-  const handle = socketHandles.get(socket);
-  console.log(`[relay] sync complete: ${handle} ↔ ${msg.withHandle} — exiting sync path`);
+function syncComplete() {
+  console.log('[relay] sync complete — exiting sync path');
 }
 
 /**
@@ -322,7 +323,7 @@ function cleanup(socket) {
     handleRegistry.delete(handle);
     socketHandles.delete(socket);
     releaseHandleState(handle);
-    console.log(`[relay] released: ${handle} (total: ${handleRegistry.size})`);
+    console.log(`[relay] handle released (total: ${handleRegistry.size})`);
   }
   for (const [channelId, members] of channelPresence.entries()) {
     if (members.has(socket)) {

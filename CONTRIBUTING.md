@@ -90,7 +90,7 @@ Changes touching any of the following are **automatically Critical**, regardless
   |---|---|
   | `yjs` | `^13.6.18` |
   | `y-indexeddb` | `^9.0.12` |
-  | `ws` (relay) | `^8.17.0` |
+  | `ws` (relay) | `^8.23.4` (updated 2026-12-28) |
 
 **Governance configuration**
 

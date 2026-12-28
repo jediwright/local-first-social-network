@@ -175,7 +175,7 @@ node test/sync-guards.mjs            # who the client will sync with
 
 ## Relay
 
-The relay is deployed on Fly.io. It has no database; what it knows is held in memory. That is two things: the handle registry, and which pairs of connected people are both online. Both are ephemeral. A crash and restart loses no content, because all content is client-side. Clients reconnect and re-register on their own, and two people who were syncing live send a new connection request to resume (this is deliberate; see [`KNOWN_LIMITS.md`](KNOWN_LIMITS.md)).
+The relay is deployed on Fly.io. It has no database; what it knows is held in memory. That is four things: the handle registry, connection requests waiting for an answer, which pairs of connected people are both online, and which connections are in which interest channels. All four are ephemeral. A crash and restart loses no content, because all content is client-side. Clients reconnect and re-register on their own, and two people who were syncing live send a new connection request to resume (this is deliberate; see [`KNOWN_LIMITS.md`](KNOWN_LIMITS.md)).
 
 ```bash
 curl https://local-first-social-relay.fly.dev/health
