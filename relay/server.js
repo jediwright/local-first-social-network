@@ -16,6 +16,12 @@ import http from 'http';
 
 const PORT = process.env.PORT || 8080;
 
+/**
+ * RELAY_SYNC=off pauses sync: requests, accepts and channels still work, but
+ * an accept no longer starts a sync and no sync message is forwarded.
+ */
+const SYNC_ON = process.env.RELAY_SYNC !== 'off';
+
 // ─── Ephemeral registries ─────────────────────────────────────────────────────
 
 /** @type {Map<string, WebSocket>} handle → socket */
@@ -212,8 +218,8 @@ function connectionAccept(socket, msg) {
 
   const requesterSocket = handleRegistry.get(fromNorm);
   if (requesterSocket?.readyState === WebSocket.OPEN) {
-    acceptedPairs.add(pairKey(fromNorm, toNorm));
-    send(requesterSocket, { type: 'CONNECTION_ACCEPTED', requestId, byHandle: toNorm, syncSignal: true });
+    if (SYNC_ON) acceptedPairs.add(pairKey(fromNorm, toNorm));
+    send(requesterSocket, { type: 'CONNECTION_ACCEPTED', requestId, byHandle: toNorm, syncSignal: SYNC_ON });
   }
   console.log('[relay] request accepted — exiting handshake path');
 }
