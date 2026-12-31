@@ -209,6 +209,8 @@ The architectural argument: a social network where the user owns the graph, the 
 
 **November 2026.** The relay now forwards sync messages only between two people whose connection request was accepted, and forgets a connection when either one leaves. The client acts on handshake and sync messages only inside a connection the user took part in.
 
+**December 2026: sync is paused.** The production relay is not passing messages between people while I change what a connection shares, so that only the thread two people have in common crosses. Connection requests and channels still work, and everything on your device stays there.
+
 **Phase 4 governance retrofit in progress (September 2026).** The relay and connection protocol already work; what's being added is the governance layer around them, under [`SEAM_DECISIONS.md`](SEAM_DECISIONS.md). The most visible change coming: connecting with someone will no longer automatically sync thread history. Accepting a request makes you *connected*; sharing history requires the user to set a trust level themselves. Every relay operation will also write a local record of what crossed and why.
 
 ---
