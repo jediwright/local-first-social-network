@@ -12,6 +12,7 @@ import { useThread, useIdentity } from '../../hooks/useYjs'
 import { canonicalThreadId, getAsset } from '../../store/ydoc'
 import { markRead } from '../../lib/readMarks'
 import type { ThreadMessage } from '../../store/ydoc'
+import ShareControl from '../Contacts/ShareControl'
 
 function formatTime(isoString: string): string {
   const date = new Date(isoString)
@@ -149,6 +150,8 @@ export function ThreadDetail({ contactId, onBack }: ThreadDetailProps) {
         </div>
       </div>
 
+      <ShareControl contactId={contactId} />
+
       {/* Messages */}
       <div
         ref={scrollRef}
@@ -163,8 +166,8 @@ export function ThreadDetail({ contactId, onBack }: ThreadDetailProps) {
         {messages.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center space-y-2">
             <p className="text-gray-500 text-sm">No messages yet</p>
-            <p className="text-gray-700 text-xs">
-              What you write here is saved on this device and sent only to @{contactId}.
+            <p className="text-gray-400 text-xs">
+              What you write here is saved on this device. It goes to @{contactId} only if you share.
             </p>
           </div>
         ) : (

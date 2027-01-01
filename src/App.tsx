@@ -11,7 +11,7 @@
  */
 
 import { useState, useEffect, useRef } from 'react'
-import { useDocumentReady, useIdentity, useProfileComplete, usePreferences } from './hooks/useYjs'
+import { useDocumentReady, useIdentity, useProfileComplete, usePreferences, useTrustGraph } from './hooks/useYjs'
 import { ProfileSetup } from './components/Profile/ProfileSetup'
 import { ProfileView } from './components/Profile/ProfileView'
 import { PingsView } from './components/PingFeed/PingsView'
@@ -23,11 +23,31 @@ import OnlineStatus from './components/shared/OnlineStatus'
 import ConnectionRequest from './components/Connection/ConnectionRequest'
 import Notice from './components/shared/Notice'
 import { useInbox } from './hooks/useInbox'
+import { canCross } from './store/ydoc'
 import { useVisibleArea } from './hooks/useVisibleArea'
 import ContactsView from './components/Contacts/ContactsView'
 
 /** What the notice under the top bar is about: a new connection, or new messages. */
 type AppNotice = { kind: 'connected' | 'messages', peer: string }
+
+/**
+ * Follows this user's sharing choice, and goes if the contact is removed.
+ * Its own component because useTrustGraph() must not run until the saved
+ * document has loaded: it creates the trust graph if it finds none.
+ */
+function ConnectedNotice({ peer, onAction, onDismiss }: { peer: string, onAction?: () => void, onDismiss: () => void }) {
+  const contacts = useTrustGraph()
+  if (contacts.get(peer)?.syncStatus !== 'synced') return null
+  const sharing = canCross(peer, 'thread-sync').ok
+  return (
+    <Notice
+      text={`Connected with @${peer}${sharing ? '' : ". You're not sharing"}`}
+      actionLabel="Open"
+      onAction={onAction}
+      onDismiss={onDismiss}
+    />
+  )
+}
 
 type View = 'pings' | 'threads' | 'channels' | 'contacts' | 'profile'
 
@@ -188,12 +208,17 @@ export function App() {
         )}
       </header>
 
-      {notice && (
+      {notice?.kind === 'connected' && (
+        <ConnectedNotice
+          peer={notice.peer}
+          onAction={notice.peer === viewing ? undefined : () => openThread(notice.peer)}
+          onDismiss={() => setNotice(null)}
+        />
+      )}
+      {notice?.kind === 'messages' && (
         <Notice
-          text={notice.kind === 'connected'
-            ? `@${notice.peer} is now in your circle`
-            : noticeUnread > 1 ? `${noticeUnread} new messages from @${notice.peer}` : `New message from @${notice.peer}`}
-          actionLabel={notice.kind === 'connected' ? 'Start a thread' : 'Open'}
+          text={noticeUnread > 1 ? `${noticeUnread} new messages from @${notice.peer}` : `New message from @${notice.peer}`}
+          actionLabel="Open"
           onAction={notice.peer === viewing ? undefined : () => openThread(notice.peer)}
           onDismiss={() => setNotice(null)}
         />

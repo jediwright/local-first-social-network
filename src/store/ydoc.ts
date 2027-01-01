@@ -16,6 +16,7 @@
 
 import * as Y from 'yjs'
 import { IndexeddbPersistence } from 'y-indexeddb'
+import type { CrossingType } from '../types/crossing'
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -41,7 +42,12 @@ export interface Preferences {
 export interface TrustEntry {
   tier: TrustTier
   connectedAt: string
+  /** The peer's decision: 'pending' until they accept, then 'synced'. */
   syncStatus: 'pending' | 'synced' | 'offline'
+  grantId: string
+  /** 'self' only once this user has made a choice on this device (S4-1a). */
+  grantedBy: 'default' | 'self'
+  grantedAt: string | null
 }
 
 export interface PingHistoryEntry {
@@ -209,21 +215,88 @@ export function defaultPreferences(): Preferences {
 
 // ─── Trust graph mutations ───────────────────────────────────────────────────
 
-export function addContact(contactId: string, tier: TrustTier): void {
+const newEntry = (syncStatus: 'pending' | 'synced'): TrustEntry => ({
+  tier: 'discoverable',
+  connectedAt: new Date().toISOString(),
+  syncStatus,
+  grantId: generateId(),
+  grantedBy: 'default',
+  grantedAt: null,
+})
+
+/** Record a request this user is about to send. Someone already in the contacts is left as they are. */
+export function addPendingContact(contactId: string): void {
+  if (getTrustGraphMap().has(contactId)) return
   doc.transact(() => {
-    getTrustGraphMap().set(contactId, {
-      tier,
-      connectedAt: new Date().toISOString(),
-      syncStatus: 'offline',
-    })
+    getTrustGraphMap().set(contactId, newEntry('pending'))
   })
 }
 
+/** Forget a request that was not accepted. Never removes a contact. */
+export function dropPendingContact(contactId: string): void {
+  if (getTrustGraphMap().get(contactId)?.syncStatus === 'pending') removeContact(contactId)
+}
+
+/**
+ * Record that two people are connected. This never changes what either shares:
+ * a new entry shares nothing, and an existing one keeps this user's choice.
+ */
+export function addContact(contactId: string): void {
+  const existing = getTrustGraphMap().get(contactId)
+  if (existing?.syncStatus === 'synced') return
+  doc.transact(() => {
+    getTrustGraphMap().set(contactId, existing
+      ? { ...existing, syncStatus: 'synced', connectedAt: new Date().toISOString() }
+      : newEntry('synced'))
+  })
+}
+
+/** This user's own choice about a contact. Called only from ShareControl.tsx and TrustSettings.tsx. */
 export function updateContactTier(contactId: string, tier: TrustTier): void {
   const existing = getTrustGraphMap().get(contactId)
   if (!existing) return
   doc.transact(() => {
-    getTrustGraphMap().set(contactId, { ...existing, tier })
+    getTrustGraphMap().set(contactId, {
+      ...existing, tier, grantedBy: 'self', grantedAt: new Date().toISOString(),
+    })
+  })
+}
+
+/**
+ * The relay seam gate (S4-1): may this crossing happen now? It reads only this
+ * user's own trust entry. `thread-sync` means sending; receiving needs no grant.
+ * 'channel-discovery' is in the table but joinChannels() does not ask yet: a
+ * channel has no contact to look up (open question, S4-7).
+ */
+export function canCross(contactId: string, crossingType: CrossingType): { ok: true } | { ok: false; reason: string } {
+  const entry = getTrustGraphMap().get(contactId.replace(/^@/, '').toLowerCase().trim())
+  if (!entry) return { ok: false, reason: 'no-trust-entry' }
+  if (crossingType === 'connection-request') {
+    return entry.syncStatus === 'pending' || entry.syncStatus === 'synced'
+      ? { ok: true } : { ok: false, reason: 'not-connected' }
+  }
+  if (entry.syncStatus !== 'synced') return { ok: false, reason: 'not-connected' }
+  if (entry.grantedBy !== 'self') return { ok: false, reason: 'not-granted' }
+  if (crossingType === 'channel-discovery') return { ok: true }
+  return crossingType === 'thread-sync' && (entry.tier === 'contact' || entry.tier === 'close')
+    ? { ok: true } : { ok: false, reason: 'tier-too-low' }
+}
+
+/**
+ * Runs once per load. Entries saved before sharing was a separate step have no
+ * grant, so those contacts stay connected and share nothing until this user
+ * chooses again. A request left unanswered when the app closed is forgotten.
+ */
+export function prepareTrustGraph(): void {
+  doc.transact(() => {
+    getContacts().forEach((entry, id) => {
+      if (entry.syncStatus === 'pending') getTrustGraphMap().delete(id)
+      else if (!entry.grantId) {
+        getTrustGraphMap().set(id, {
+          ...entry, syncStatus: 'synced', grantId: generateId(), grantedBy: 'default', grantedAt: null,
+        })
+      }
+    })
   })
 }
 
@@ -438,32 +511,6 @@ export function pruneMalformedTrustGraphKeys(): void {
     console.log(`[ydoc] migrated ${keysToMigrate.length} trust_graph key(s) with @ prefix`)
   }
 }
-
-export function backfillTrustGraphFromThreads(): void {
-  const identity = profileMap.get('identity') as { handle?: string } | undefined
-  const myHandle = identity?.handle?.toLowerCase().replace(/^@/, '') ?? ''
-  if (!myHandle) return
-
-  const threadKeys = [...threadsMap.keys()]
-  let backfilled = 0
-  for (const key of threadKeys) {
-    const parts = key.split(':')
-    if (parts.length !== 2 || !isOwnThread(key)) continue
-    const peer = parts[0] === myHandle ? parts[1] : parts[0]
-    if (peer && !getTrustGraphMap().get(peer)) {
-      getTrustGraphMap().set(peer, {
-        tier: 'contact',
-        connectedAt: new Date().toISOString(),
-        syncStatus: 'synced',
-      })
-      backfilled++
-    }
-  }
-  if (backfilled > 0) {
-    console.log(`[ydoc] backfilled ${backfilled} trust_graph entr(ies) from thread history`)
-  }
-}
-
 
 export function pruneMalformedThreadKeys(): void {
   const keysToDelete: string[] = []

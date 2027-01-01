@@ -1,4 +1,4 @@
-export type RelayState = 'idle' | 'connecting' | 'registered' | 'pending_accept' | 'syncing' | 'established';
+export type RelayState = 'idle' | 'connecting' | 'registered' | 'pending_accept' | 'established';
 
 export function connect(): void;
 export function disconnect(): void;

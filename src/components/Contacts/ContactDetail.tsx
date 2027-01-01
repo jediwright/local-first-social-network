@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useTrustGraph, useIdentity } from '../../hooks/useYjs'
 import { getThreadMessages, canonicalThreadId, threadsMap } from '../../store/ydoc'
 import type { ThreadMessage } from '../../store/ydoc'
+import { trustLabel } from './trustLabel'
 
 interface Props {
   contactId: string
@@ -48,7 +49,8 @@ export default function ContactDetail({ contactId, onBack, onOpenThread, onEditT
     )
   }
 
-  const tierColor = entry.tier === 'close' ? 'text-green-400' : 'text-blue-400'
+  const label = trustLabel(contactId, entry)
+  const labelColor = { "you're sharing · close": 'text-green-400', "you're sharing": 'text-blue-400' }[label] ?? 'text-gray-400'
 
   return (
     <div className="flex flex-col h-full">
@@ -58,10 +60,10 @@ export default function ContactDetail({ contactId, onBack, onOpenThread, onEditT
         <div className="flex-1">
           <div className="flex items-center gap-2">
             <span className="text-sm font-semibold text-gray-100">@{contactId}</span>
-            <span className={`text-xs ${tierColor}`}>{entry.tier}</span>
+            <span className={`text-xs ${labelColor}`}>{label}</span>
           </div>
           <p className="text-xs text-gray-500">
-            Connected {new Date(entry.connectedAt).toLocaleDateString()}
+            {entry.syncStatus === 'pending' ? 'Request sent' : 'Connected'} {new Date(entry.connectedAt).toLocaleDateString()}
           </p>
         </div>
         <button
