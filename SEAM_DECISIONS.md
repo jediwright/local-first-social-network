@@ -1,6 +1,6 @@
 # SocialPings — Phase 4 Seam Decisions
 
-**Status:** LOCKED 2027-01-01, revision 3 (supersedes r2 of 2026-09-03)
+**Status:** LOCKED 2027-01-01, revision 4 (supersedes r3 of 2027-01-01)
 **Governs:** All Phase 4 (relay + connection protocol) sessions on `jediwright/local-first-social-network`
 **Baseline:** repo HEAD `9860e12` (2026-04-29), deployed at localfirst.social
 **Source:** `socialpings-next-steps-spec_2026-09-02.md` §Phase 4, §Open Questions; pre-build seam-decision session 2026-09-02/03
@@ -137,6 +137,52 @@ Gate table:
 
 ---
 
+## S4-7 — Sharing is a separate step, and each person takes their own
+
+**Decided:** 2027-01-01, J. Wright.
+
+**Decision.** Accepting a connection request connects two people and sends no messages. Each person then chooses, on their own device, whether to share the messages they wrote with the other. This carries out S4-1a and settles what it left open:
+
+1. **Each direction is separate.** A device sends its user's messages when that user has shared, whether or not the other person has. `thread-sync` in the S4-1 gate table means *sending*. Receiving from a connected contact needs no grant, because it reveals nothing about the receiver. A device whose user has not shared sends no thread-sync message of any kind, including the message ids described in S4-6.
+2. **The choice is remembered.** It stays in force until the user stops sharing or removes the contact. When two people reconnect, sharing resumes for whoever had already chosen it. This is not sync-on-accept: the grant is the user's own earlier act. An acceptance never creates, raises or lowers a grant.
+3. **Sharing covers the whole thread.** It sends every message the user has written in that thread, including those written before sharing. The screen says so, with the number, before the user chooses.
+4. **Stopping is as easy as starting.** It returns the contact to `discoverable`, recorded as `grantedBy: 'self'`. Nothing more is sent. Messages already delivered stay with the other person.
+5. **Only `contact` and `close` permit `thread-sync`.** `discoverable` and `guardian` do not.
+6. **Nothing but the user's own choice creates a grant.** The app no longer adds contacts from thread history when it loads, so a removed contact stays removed. An accept for a contact the user has since removed does not add them back.
+
+**Where the choice is made.** One share control, shown in Trust settings and in the conversation, starts and stops sharing. `grantedBy: 'self'` is set only by `updateContactTier()`, which that control and the Close/Contact buttons in Trust settings call. Those buttons appear only while the user is sharing. The Close/Contact picker on the accept card is removed.
+
+**Alternative considered.** Nothing moves until both people have shared. It is easier to explain as a pair, but it lets one person's silence hold back what the other has chosen to send, and it means telling each person whether the other has shared.
+
+**Rationale.** A person decides about their own messages and nobody else's.
+
+**Consequences accepted.**
+- A person can receive messages from a contact they do not share with. Removing the contact ends that.
+- Stopping takes effect in the tab where it is pressed. Another tab open on the same device keeps sharing, and says so, until it reloads. Removing a contact works the same way.
+- The app does not say whether the other person has shared.
+- Everyone who was already a contact must choose again. S4-1 intended this.
+- While only one person shares, their messages may be sent again in full after a reconnect, because the other device does not report what it holds. Repeats are discarded on arrival.
+- Handles are not proven (`KNOWN_LIMITS.md` entry 2), so a remembered choice applies to whoever holds the handle on reconnecting. That was already true of connections.
+
+**Deployment.** Merging to `main` publishes the site. For this change, S4-5's "do not deploy in a Phase 4 session" is met by a separate review and a passing local two-window test before the merge. The relay is not changed or redeployed.
+
+**Not built with this change.** The S4-2 crossing records. Before they are built, a seam-decision session must settle:
+- what a `thread-sync` record chains from on the accepting side, which sent no connection request;
+- whether there is one record per exchange or per message;
+- how the gate applies to `channel-discovery`, which is a broadcast with no contact.
+
+Until then `canCross()` decides but writes no record. This replaces the unfinished work listed in S4-6, which was the gate, `grantedBy` and the records. What remains is the records, and applying the gate to `channel-discovery`.
+
+**Still not decided.** Whether pings should reach contacts, and whether `close` and `contact` should share different things. Nothing here depends on either.
+
+**Implications for build sessions.**
+- `canCross()` is exported from `src/store/ydoc.ts` and replaces `mayShareThread()`. `relay.js` calls it before every connection request and every sync message.
+- `TrustEntry` gains `grantId`, `grantedBy` and `grantedAt`, as S4-1 specifies.
+- `CONTRIBUTING.md` changes with the code: where `grantedBy: 'self'` is set, and the handshake checks, which now expect an offer from either side of an accepted pair.
+- S4-5 assertions (3), (4) and (5) apply in each direction separately. Assertion (4)'s completion record waits for the crossing records.
+
+---
+
 ## Change log
 
 | Date | Rev | Change |
@@ -144,5 +190,6 @@ Gate table:
 | 2026-09-02 | r1 | Initial lock, S4-1 through S4-5, written against the spec's stated phase state. |
 | 2026-09-03 | r2 | Retrofit notice added after repo verification at HEAD `9860e12`. S4-1 amended (S4-1a: connection/trust separation, pending-entry root case, gate table). S4-4 retry-policy correction. S4-5 reframed as regression + new assertions. All implications rewritten against actual symbols. |
 | 2027-01-01 | r3 | S4-6 added: what a thread sync carries, decided 2026-12-31. Mismatch between the running code and S4-1a recorded. S4-1 through S4-5 unchanged. |
+| 2027-01-01 | r4 | S4-7 added: sharing is a separate step taken by each person. Crossing records remain unbuilt, with three questions listed. S4-1 through S4-6 unchanged. |
 
 *Systems of Thought / J. Wright. AI-collaborative synthesis, human authorial responsibility held by J. Wright.*
