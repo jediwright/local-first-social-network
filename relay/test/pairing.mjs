@@ -6,7 +6,8 @@
  * sockets. An accept or reject is forwarded only as the answer to a request
  * that was routed. Sync messages (CRDT_SYNC_OFFER, CRDT_SYNC_ANSWER,
  * CRDT_UPDATE) are forwarded only between two handles whose request was
- * accepted, and only while both still hold their handles.
+ * accepted, only in the current sync format, and only while both still hold
+ * their handles.
  *
  * Run from the repository root, after `npm ci` in relay/:
  *   node relay/test/pairing.mjs
@@ -55,9 +56,9 @@ function client(handle) {
 }
 const settle = () => sleep(200);
 const SYNC = [
-  { type: 'CRDT_SYNC_OFFER', offer: { stateVector: [0] } },
-  { type: 'CRDT_SYNC_ANSWER', answer: { update: [0, 0] } },
-  { type: 'CRDT_UPDATE', update: [0, 0] },
+  { type: 'CRDT_SYNC_OFFER', v: 2, have: [] },
+  { type: 'CRDT_SYNC_ANSWER', v: 2, have: [] },
+  { type: 'CRDT_UPDATE', v: 2, messages: [] },
 ];
 const syncSeen = c => SYNC.reduce((n, m) => n + c.got(m.type).length, 0);
 
@@ -110,6 +111,12 @@ try {
   ok('sync messages are forwarded both ways inside an accepted pair', syncSeen(ana) === SYNC.length && syncSeen(ben) === SYNC.length, `${syncSeen(ana)} / ${syncSeen(ben)}`);
   ok('forwarded messages carry the sender\'s registered handle', ben.q.every(m => m.fromHandle === '@ana') && ana.q.every(m => m.fromHandle === '@ben'));
 
+  ana.drain(); ben.drain();
+  for (const m of SYNC) { ana.send({ ...m, toHandle: '@ben', v: undefined }); ana.send({ ...m, toHandle: '@ben', v: 1 }); }
+  await settle();
+  ok('sync messages in any other format are refused inside an accepted pair',
+    syncSeen(ben) === 0 && ana.got('ERROR').filter(m => m.code === 'SYNC_FORMAT').length === SYNC.length * 2);
+
   // 5. A pair is between two handles only
   for (const m of SYNC) { eve.send({ ...m, toHandle: '@ana' }); eve.send({ ...m, toHandle: '@ben' }); }
   ana.drain(); ben.drain(); await settle();
@@ -117,6 +124,8 @@ try {
 
   // 6. A pair ends when either handle is released
   await ben.close(); await settle();
+  ana.drain(); ana.send({ ...SYNC[2], toHandle: '@ben' }); await settle();
+  ok('the sender is told which handle is no longer connected', ana.got('ERROR').some(m => m.code === 'NOT_CONNECTED' && m.toHandle === '@ben'));
   const ben2 = await client('@ben');
   ana.drain();
   for (const m of SYNC) { ben2.send({ ...m, toHandle: '@ana' }); ana.send({ ...m, toHandle: '@ben' }); }
@@ -139,7 +148,12 @@ try {
   ok('unanswered requests from one handle are capped', eve.got('CONNECTION_REQUEST_ROUTED').length === 20 && eve.got('ERROR').filter(m => m.code === 'TOO_MANY_REQUESTS').length === 5,
     `${eve.got('CONNECTION_REQUEST_ROUTED').length} routed`);
 
-  // 9. The relay is still healthy
+  // 9. Only handles in exact form are registered
+  const odd = ['@@ana', '@ ana', '@\ufeffana', '@\u00a0ana', '@an\u0430', '@a.na', '@a-na', '@', `@${'a'.repeat(31)}`];
+  const tries = await Promise.all(odd.map(async h => { const c = await client(null); c.send({ type: 'REGISTER_HANDLE', handle: h }); await settle(); const r = c.got('ERROR').some(m => m.code === 'INVALID_HANDLE') && !c.got('HANDLE_REGISTERED').length; c.s.close(); return r; }));
+  ok('a handle that is not in exact form is refused', tries.every(Boolean), odd.filter((_, i) => !tries[i]).join(','));
+
+  // 10. The relay is still healthy
   const health = await fetch(`http://127.0.0.1:${PORT}/health`).then(r => r.json()).catch(() => null);
   ok('relay still answers /health', health?.status === 'ok');
 } catch (err) {

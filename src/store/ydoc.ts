@@ -363,6 +363,58 @@ export function canonicalThreadId(handleA: string, handleB: string): string {
   return [a, b].sort().join(':')
 }
 
+/** True if this user's own handle is one of the two in a thread key. */
+export function isOwnThread(key: string): boolean {
+  const me = getIdentity()?.handle?.toLowerCase().replace(/^@/, '')
+  return !me || key.split(':').includes(me)
+}
+
+/** Keys of saved threads that do not include this user's handle. The app does not show or export them. */
+function otherThreadKeys(): string[] {
+  return [...threadsMap.keys()].filter(key => !isOwnThread(key))
+}
+
+/**
+ * What is saved on this device that the app will never show: threads without
+ * this user's handle, and updates that can never be applied.
+ */
+export function getUnusedData(): { threads: number; unreadable: boolean } {
+  return { threads: otherThreadKeys().length, unreadable: doc.store.pendingStructs !== null }
+}
+
+/**
+ * Delete everything getUnusedData() counts, and links used only in those
+ * threads. A Y.js delete leaves earlier updates in IndexedDB, so the saved
+ * copy is then replaced with the document as it stands now.
+ */
+export async function deleteUnusedData(): Promise<void> {
+  await persistenceReady
+  const keys = otherThreadKeys()
+  const refs = (own: boolean) => new Set([...threadsMap.keys()]
+    .filter(key => isOwnThread(key) === own)
+    .flatMap(key => threadsMap.get(key)!.toArray().map(m => m.assetRef)))
+  const keep = refs(true)
+  const drop = refs(false)
+  doc.transact(() => {
+    keys.forEach(key => threadsMap.delete(key))
+    drop.forEach(ref => { if (ref && !keep.has(ref)) assetsMap.delete(ref) })
+  })
+  doc.store.pendingStructs = null
+  doc.store.pendingDs = null
+
+  const db = (persistence as unknown as { db: IDBDatabase | null }).db
+  if (!db) return
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(['updates'], 'readwrite')
+    const updates = tx.objectStore('updates')
+    updates.clear()
+    updates.add(Y.encodeStateAsUpdate(doc))
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error)
+  })
+}
+
 /**
  * Prune thread keys that contain @ prefixes or more than one colon segment.
  * These are artifacts from the Phase 4/5 @ normalization bug.
@@ -396,7 +448,7 @@ export function backfillTrustGraphFromThreads(): void {
   let backfilled = 0
   for (const key of threadKeys) {
     const parts = key.split(':')
-    if (parts.length !== 2) continue
+    if (parts.length !== 2 || !isOwnThread(key)) continue
     const peer = parts[0] === myHandle ? parts[1] : parts[0]
     if (peer && !getTrustGraphMap().get(peer)) {
       getTrustGraphMap().set(peer, {
@@ -495,14 +547,16 @@ export function getAsset(assetId: string): AssetEntry | undefined {
   return assetsMap.get(assetId)
 }
 
-export function addAsset(assetId: string, asset: AssetEntry): void {
-  const duplicate = Array.from(assetsMap.values()).find(a =>
-    asset.url ? a.url === asset.url : a.title === asset.title
+/** Save an asset, or reuse an identical one saved for the same thread. Returns the id to reference. */
+export function addAsset(assetId: string, asset: AssetEntry): string {
+  const duplicate = Array.from(assetsMap.entries()).find(([, a]) =>
+    a.sharedInThread === asset.sharedInThread && a.url === asset.url && a.title === asset.title
   )
-  if (duplicate) return
+  if (duplicate) return duplicate[0]
   doc.transact(() => {
     assetsMap.set(assetId, asset)
   })
+  return assetId
 }
 
 export function getAllAssets(): Array<[string, AssetEntry]> {
@@ -530,7 +584,7 @@ export function exportLocalState(): object {
     threads: (() => {
       const result: Record<string, ThreadMessage[]> = {}
       threadsMap.forEach((arr, contactId) => {
-        result[contactId] = arr.toArray()
+        if (isOwnThread(contactId)) result[contactId] = arr.toArray()
       })
       return result
     })(),

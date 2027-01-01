@@ -3,13 +3,13 @@
  *
  * Text input + send. Asset attachment: link URL or local file reference.
  * Assets stored in assetsMap, referenced by messageId.
- * Phase 3: messages written locally only.
+ * Messages are saved locally first. threadSync.js decides what is sent.
  */
 
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { sendMessage, addAsset, generateId, type AssetEntry } from '../../store/ydoc'
 import { useIdentity } from '../../hooks/useYjs'
-import { on, getConnectionState, type RelayState } from '../../lib/relay'
+import { on, isLiveWith } from '../../lib/relay'
 
 interface ThreadComposerProps {
   contactId: string
@@ -19,10 +19,13 @@ interface ThreadComposerProps {
 type AttachmentMode = null | 'link' | 'file'
 
 export function ThreadComposer({ contactId, onSent }: ThreadComposerProps) {
-  const [relayState, setRelayState] = useState<RelayState>(getConnectionState());
+  const [live, setLive] = useState(() => isLiveWith(contactId))
   useEffect(() => {
-    return on('state_change', ({ state }: { state: RelayState }) => setRelayState(state));
-  }, []);
+    const read = () => setLive(isLiveWith(contactId))
+    read()
+    const offs = [on('state_change', read), on('live_change', read)]
+    return () => offs.forEach(off => off())
+  }, [contactId])
   const identity = useIdentity()
   const [content, setContent] = useState('')
   const [attachMode, setAttachMode] = useState<AttachmentMode>(null)
@@ -47,7 +50,7 @@ export function ThreadComposer({ contactId, onSent }: ThreadComposerProps) {
         sharedInThread: contactId,
         sharedAt: new Date().toISOString(),
       }
-      addAsset(assetRef, asset)
+      assetRef = addAsset(assetRef, asset)
     }
 
     sendMessage(contactId, identity.handle, content.trim(), assetRef)
@@ -159,7 +162,7 @@ export function ThreadComposer({ contactId, onSent }: ThreadComposerProps) {
       </div>
 
       <p className="text-center text-gray-700 text-xs pb-2">
-        {relayState === 'established' ? 'Live · delivered instantly' : 'Stored locally · syncs on connection'}
+        {live ? `Live with @${contactId}` : 'Stored on this device · sends when you next connect'}
       </p>
     </div>
   )

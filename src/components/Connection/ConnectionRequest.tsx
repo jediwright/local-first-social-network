@@ -3,7 +3,8 @@
  * local-first-social-network
  *
  * Handles both incoming and outgoing connection request UI.
- * Trust tier is assigned on accept: 'close' (full sync) or 'contact' (limited).
+ * Trust tier is assigned on accept: 'close' or 'contact'. Both share the same
+ * thing: the one thread the two people have with each other.
  */
 
 import { useState, useEffect } from 'react';
@@ -92,7 +93,7 @@ function IncomingRequestCard({
           {request.fromHandle} wants to connect
         </p>
         <p className="text-xs text-neutral-500 mt-0.5">
-          Choose how much access to give them.
+          If you accept, they get the messages you write to them, and nothing else.
         </p>
       </div>
 
@@ -111,7 +112,7 @@ function IncomingRequestCard({
             }`}
           >
             <span className="block text-sm font-medium">Close</span>
-            <span className="block text-xs opacity-70">All pings + full thread history</span>
+            <span className="block text-xs opacity-70">People you trust most</span>
           </button>
           <button
             onClick={() => setSelectedTier('contact')}
@@ -122,7 +123,7 @@ function IncomingRequestCard({
             }`}
           >
             <span className="block text-sm font-medium">Contact</span>
-            <span className="block text-xs opacity-70">Limited pings, threads on request</span>
+            <span className="block text-xs opacity-70">Everyone else</span>
           </button>
         </div>
       </div>

@@ -9,6 +9,7 @@ import { useIdentity, usePreferences, useTrustGraph, usePingHistory, useChannelM
 import { exportLocalState } from '../../store/ydoc'
 import { useState } from 'react'
 import GuardianSettings from '../Contacts/GuardianSettings'
+import UnusedData from './UnusedData'
 
 export function ProfileView() {
   const identity = useIdentity()
@@ -129,6 +130,9 @@ export function ProfileView() {
 
       {/* Guardian mode */}
       <GuardianSettings />
+
+      {/* Shown only when there is something to delete */}
+      <UnusedData />
 
       {/* Export */}
       <button

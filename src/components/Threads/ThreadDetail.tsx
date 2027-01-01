@@ -139,7 +139,7 @@ export function ThreadDetail({ contactId, onBack }: ThreadDetailProps) {
           <div className="flex flex-col items-center justify-center h-full text-center space-y-2">
             <p className="text-gray-500 text-sm">No messages yet</p>
             <p className="text-gray-700 text-xs">
-              Messages are stored locally. Sync with @{contactId} in Phase 4.
+              What you write here is saved on this device and sent only to @{contactId}.
             </p>
           </div>
         ) : (

@@ -53,6 +53,20 @@ const MAX_PENDING_PER_HANDLE = 20;
  */
 const acceptedPairs = new Set();
 
+/**
+ * The sync format this relay forwards. Every sync message carries it as `v`;
+ * a message in any other format is refused. Keep in step with SYNC_VERSION in
+ * src/lib/threadSync.js.
+ */
+const SYNC_VERSION = 2;
+
+/**
+ * A handle in exact form, after lowercasing and trimming: one @, then the
+ * characters the app allows. Nothing else is registered. Keep in step with
+ * HANDLE in src/lib/threadSync.js.
+ */
+const HANDLE = /^@[a-z0-9_]{1,30}$/;
+
 const pendingKey = (from, to, requestId) => JSON.stringify([from, to, String(requestId)]);
 const pairKey = (a, b) => JSON.stringify([a, b].sort());
 
@@ -151,6 +165,9 @@ function handleRegister(socket, msg) {
     sendError(socket, 'INVALID_HANDLE', 'Handle must start with @'); return;
   }
   const normalized = handle.toLowerCase().trim();
+  if (!HANDLE.test(normalized)) {
+    sendError(socket, 'INVALID_HANDLE', 'Handle must be 1 to 30 letters, numbers or underscores'); return;
+  }
   const previous = socketHandles.get(socket);
   if (previous && previous !== normalized) {
     handleRegistry.delete(previous); socketHandles.delete(socket);
@@ -273,7 +290,8 @@ function syncComplete() {
 
 /**
  * Forward a sync message to another handle. The sender must hold a registered
- * handle, and the two handles must be an accepted pair. `fromHandle` on the
+ * handle, the two handles must be an accepted pair, and the message must be in
+ * the current sync format. `fromHandle` on the
  * forwarded message is always the sender's registered handle, never a value
  * the sender supplied.
  */
@@ -283,7 +301,10 @@ function relayToHandle(socket, msg, toHandle) {
   const fromHandle = socketHandles.get(socket);
   const toNorm = toHandle.toLowerCase().trim();
   if (!fromHandle || !acceptedPairs.has(pairKey(fromHandle, toNorm))) {
-    sendError(socket, 'NOT_CONNECTED', 'No accepted connection with that handle'); return;
+    send(socket, { type: 'ERROR', code: 'NOT_CONNECTED', message: 'No accepted connection with that handle', toHandle: toNorm }); return;
+  }
+  if (msg.v !== SYNC_VERSION) {
+    sendError(socket, 'SYNC_FORMAT', 'Sync format not supported'); return;
   }
   const targetSocket = handleRegistry.get(toNorm);
   if (targetSocket?.readyState === WebSocket.OPEN) {

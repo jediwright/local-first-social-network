@@ -37,6 +37,7 @@ import {
   pruneMalformedThreadKeys,
   pruneMalformedTrustGraphKeys,
   backfillTrustGraphFromThreads,
+  isOwnThread,
   type Identity,
   type Preferences,
   type TrustEntry,
@@ -283,7 +284,7 @@ export function useAllThreads(): Map<string, ThreadMessage[]> {
     const readAll = () => {
       const result = new Map<string, ThreadMessage[]>()
       threadsMap.forEach((arr, contactId) => {
-        result.set(contactId, arr.toArray())
+        if (isOwnThread(contactId)) result.set(contactId, arr.toArray())
       })
       setThreads(new Map(result))
     }

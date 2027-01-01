@@ -10,17 +10,21 @@
  *
  * Message routing:
  *   Relay messages (REGISTER, CONNECTION_REQUEST, etc.) → handled here
- *   CRDT messages (CRDT_SYNC_OFFER, CRDT_SYNC_ANSWER) → forwarded to crdt.js
+ *   Sync messages (CRDT_SYNC_OFFER, CRDT_SYNC_ANSWER, CRDT_UPDATE) → handled
+ *   here; what they may contain is decided in threadSync.js
  */
 
 import { profileMap, doc, addContact } from '../store/ydoc';
 import {
-  initiateSyncHandshake,
-  respondToSyncOffer,
-  completeSyncHandshake,
-  applyRemoteUpdate,
-  CRDT_MESSAGE_TYPES,
-} from './crdt';
+  SYNC_VERSION,
+  BATCH_SIZE,
+  bareHandle,
+  exactHandle,
+  mayShareThread,
+  heldFrom,
+  outgoing,
+  receive,
+} from './threadSync';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -42,11 +46,16 @@ let socket = null;
 let reconnectTimer = null;
 let pingTimer = null;
 let reconnectDelay = RECONNECT_DELAY_MS;
-let connectedPeerHandle = null;  // bare handle (no @, lowercase) of the current established peer, either side
-let docUpdateListener = null;    // cleanup ref for doc.on('update')
 
 /**
- * Handshake bookkeeping for this relay session. All three are keyed by bare
+ * People this client is exchanging a thread with right now: bare handle → ids
+ * of messages the peer is known to hold or has been sent on this connection.
+ * @type {Map<string, Set<string>>}
+ */
+const sessions = new Map();
+
+/**
+ * Handshake bookkeeping for this relay session. Both are keyed by bare
  * handle and cleared when the socket closes.
  *
  *   acceptedPeers      — requests this user accepted in the UI; a sync offer is
@@ -54,7 +63,7 @@ let docUpdateListener = null;    // cleanup ref for doc.on('update')
  *   outstandingOffers  — peers this client sent a sync offer to; a sync answer
  *                        is applied only from one of these, once.
  *
- * A CRDT message from anyone else is dropped. The sender's handle is the one
+ * A sync message from anyone else is dropped. The sender's handle is the one
  * the relay attaches; these checks are only as strong as that relay.
  */
 const acceptedPeers = new Set();
@@ -150,8 +159,9 @@ export function acceptConnectionRequest(requestId, fromHandle) {
   if (!myHandle) return;
 
   // Record the accept before the send, so the offer that follows is expected.
-  const peer = bareHandle(fromHandle);
-  if (peer) acceptedPeers.add(peer);
+  const peer = exactHandle(fromHandle);
+  if (!peer) return;
+  acceptedPeers.add(peer);
 
   sendMessage({
     type: 'CONNECTION_ACCEPT',
@@ -201,7 +211,7 @@ export function leaveChannels(channelIds) {
  * Register an event listener.
  * Events: 'state_change', 'connection_request', 'connection_accepted',
  *         'connection_rejected', 'channel_presence', 'handle_registered',
- *         'handle_taken', 'error'
+ *         'handle_taken', 'live_change', 'error'
  *
  * @param {string} event
  * @param {Function} handler
@@ -221,6 +231,14 @@ export function on(event, handler) {
  */
 export function getConnectionState() {
   return connectionState;
+}
+
+/**
+ * True while this client is exchanging a thread with the given handle.
+ * @param {string} handle
+ */
+export function isLiveWith(handle) {
+  return sessions.has(bareHandle(handle));
 }
 
 /**
@@ -268,7 +286,7 @@ function openSocket() {
     // The relay forgets a connection when it drops; so does this client.
     acceptedPeers.clear();
     outstandingOffers.clear();
-    connectedPeerHandle = null;
+    endAllSessions();
     // A request sent on this connection cannot be answered on another one.
     for (const [requestId, req] of pendingRequests) {
       pendingRequests.delete(requestId);
@@ -298,13 +316,13 @@ function registerHandle() {
 // ─── Message handler ──────────────────────────────────────────────────────────
 
 function handleMessage(msg) {
-  // CRDT messages are forwarded to crdt.js for processing
-  if (CRDT_MESSAGE_TYPES.has(msg.type)) {
-    handleCrdtMessage(msg);
-    return;
-  }
-
   switch (msg.type) {
+    case 'CRDT_SYNC_OFFER':
+    case 'CRDT_SYNC_ANSWER':
+    case 'CRDT_UPDATE':
+      handleSyncMessage(msg);
+      break;
+
     case 'HANDLE_REGISTERED':
       setState('registered');
       emit('handle_registered', { handle: msg.handle });
@@ -336,7 +354,7 @@ function handleMessage(msg) {
       break;
 
     case 'CONNECTION_REQUEST_FAILED':
-      setState('registered');
+      settleState();
       const pending = pendingRequests.get(msg.requestId);
       if (pending) {
         pendingRequests.delete(msg.requestId);
@@ -345,7 +363,11 @@ function handleMessage(msg) {
       break;
 
     case 'CONNECTION_REQUEST_INCOMING':
-      // Someone wants to connect to us — surface to UI
+      // Someone wants to connect to us — surface to UI. Handles must be in exact form.
+      if (!exactHandle(msg.fromHandle)) {
+        console.warn('[relay-client] ignored a connection request with a malformed handle');
+        break;
+      }
       emit('connection_request', {
         requestId: msg.requestId,
         fromHandle: msg.fromHandle,
@@ -357,7 +379,7 @@ function handleMessage(msg) {
       // An accept counts only as the answer to a request this client sent,
       // from the handle that request was addressed to.
       const req = pendingRequests.get(msg.requestId);
-      const peerKey = bareHandle(msg.byHandle);
+      const peerKey = exactHandle(msg.byHandle);
       if (!req || !peerKey || bareHandle(req.toHandle) !== peerKey) {
         console.warn('[relay-client] ignored a connection accept that matches no pending request');
         break;
@@ -366,25 +388,19 @@ function handleMessage(msg) {
       req.resolve({ accepted: true, byHandle: msg.byHandle });
       emit('connection_accepted', { requestId: msg.requestId, byHandle: msg.byHandle });
 
-      // Set trust tier on initiator side before CRDT sync
+      // Set trust tier on initiator side before sync
       const trustGraph = profileMap.get('trust_graph');
       if (!trustGraph || !trustGraph.get(peerKey)) {
         addContact(peerKey, 'contact');
       }
-      // If relay signals sync should begin, initiate CRDT handshake
-      if (msg.syncSignal) {
+      // The relay says whether sync may begin. If it may, and this user's own
+      // trust entry allows it, open the exchange with this peer.
+      if (msg.syncSignal && mayShareThread(peerKey)) {
         setState('syncing');
-        const offer = initiateSyncHandshake('@' + peerKey);
-        if (offer) {
-          outstandingOffers.add(peerKey);
-          sendMessage(offer);
-          console.log(`[relay-client] CRDT sync initiated with ${msg.byHandle}`);
-        } else {
-          // Trust tier insufficient — accept but skip sync
-          setState('established');
-        }
+        outstandingOffers.add(peerKey);
+        sendSync('CRDT_SYNC_OFFER', peerKey, { have: heldFrom(peerKey) });
       } else {
-        setState('established');
+        settleState();
       }
       break;
     }
@@ -392,12 +408,12 @@ function handleMessage(msg) {
     case 'CONNECTION_REJECTED': {
       // As with an accept: only the answer to a request this client sent.
       const req = pendingRequests.get(msg.requestId);
-      const rejectedBy = bareHandle(msg.byHandle);
+      const rejectedBy = exactHandle(msg.byHandle);
       if (!req || !rejectedBy || bareHandle(req.toHandle) !== rejectedBy) {
         console.warn('[relay-client] ignored a connection reject that matches no pending request');
         break;
       }
-      setState('registered');
+      settleState();
       pendingRequests.delete(msg.requestId);
       req.resolve({ accepted: false, byHandle: msg.byHandle });
       emit('connection_rejected', { requestId: msg.requestId, byHandle: msg.byHandle });
@@ -414,130 +430,122 @@ function handleMessage(msg) {
     case 'ERROR':
       console.warn(`[relay-client] relay error: [${msg.code}] ${msg.message}`);
       // The relay refuses a sync message when the peer it is addressed to is
-      // no longer connected to this client. Stop treating that peer as live.
-      if (msg.code === 'NOT_CONNECTED') endPeerSession();
+      // no longer connected to this client, and names that peer. Stop treating
+      // them as live; if no peer is named, stop treating anyone as live.
+      if (msg.code === 'NOT_CONNECTED') {
+        const gone = exactHandle(msg.toHandle);
+        if (gone) endSession(gone);
+        else endAllSessions();
+      }
       emit('error', { code: msg.code, message: msg.message });
       break;
 
       case 'PONG': break; // keepalive response
-
-    case 'CRDT_UPDATE': {
-      // A real-time Y.js update is applied only from the established peer: the
-      // one handle this client completed a sync handshake with on this
-      // connection. The tier was checked at that handshake. It is not checked
-      // again here, because the handshake merges the two trust graphs and the
-      // local entry for the peer may not survive that merge.
-      const from = bareHandle(msg.fromHandle);
-      if (!from || from !== connectedPeerHandle) {
-        console.warn('[relay-client] dropped a doc update from a handle that is not the established peer');
-        break;
-      }
-      if (!Array.isArray(msg.update)) {
-        console.warn('[relay-client] dropped a malformed doc update');
-        break;
-      }
-      try {
-        // 'relay' origin keeps the update from being echoed back to the peer.
-        applyRemoteUpdate(new Uint8Array(msg.update), 'relay');
-      } catch (err) {
-        console.warn('[relay-client] dropped a doc update that could not be applied:', err.message);
-      }
-      break;
-    }
 
     default:
       console.warn(`[relay-client] unhandled message type: ${msg.type}`);
   }
 }
 
-// ─── Real-time doc update forwarding ─────────────────────────────────────────
-/**
- * After a peer connection is established, subscribe to Y.js doc updates
- * and forward them to the connected peer via the relay.
- * Guard: only forward when state is 'established' to avoid broadcasting
- * every local mutation during sync or before connection.
- */
-function wireDocUpdateForwarding(peerHandle) {
-  // Clean up any previous listener
-  if (docUpdateListener) {
-    doc.off('update', docUpdateListener);
-    docUpdateListener = null;
+// ─── Thread exchange ─────────────────────────────────────────────────────────
+
+function sendSync(type, peer, body) {
+  sendMessage({ type, toHandle: `@${peer}`, v: SYNC_VERSION, ...body });
+}
+
+/** Send the peer whatever this user wrote in the shared thread and has not sent yet. */
+function sendNewMessages(peer) {
+  const sent = sessions.get(peer);
+  if (!sent) return;
+  const fresh = outgoing(peer, sent);
+  for (let i = 0; i < fresh.length; i += BATCH_SIZE) {
+    const messages = fresh.slice(i, i + BATCH_SIZE);
+    sendSync('CRDT_UPDATE', peer, { messages });
+    messages.forEach((m) => sent.add(m.messageId));
   }
-  docUpdateListener = (update, origin) => {
-    // Don't echo back updates that originated from the relay (infinite loop guard)
-    if (origin === 'relay') return;
-    if (connectionState !== 'established') return;
-    sendMessage({
-      type: 'CRDT_UPDATE',
-      toHandle: peerHandle,
-      update: Array.from(update), // Uint8Array → serializable array
-    });
-  };
-  doc.on('update', docUpdateListener);
-  console.log(`[relay-client] doc update forwarding wired to ${peerHandle}`);
 }
 
 /**
- * End the current peer session: stop forwarding doc updates, forget the
- * established peer and any offer still waiting for an answer. The relay
- * connection itself stays up.
+ * Runs after every local change to the document. The change itself is never
+ * sent: each live peer's shared thread is read again and only new messages
+ * from this user go out. Removing or blocking a contact ends the exchange here.
  */
-function endPeerSession() {
-  if (docUpdateListener) {
-    doc.off('update', docUpdateListener);
-    docUpdateListener = null;
+function onLocalChange(_update, origin) {
+  if (origin === 'relay') return;
+  for (const peer of [...sessions.keys()]) {
+    if (mayShareThread(peer)) sendNewMessages(peer);
+    else endSession(peer);
   }
-  connectedPeerHandle = null;
-  outstandingOffers.clear();
-  if (connectionState === 'syncing' || connectionState === 'established') setState('registered');
 }
 
-// ─── CRDT message handling ────────────────────────────────────────────────────
+function startSession(peer, peerHolds) {
+  if (sessions.size === 0) doc.on('update', onLocalChange);
+  sessions.set(peer, new Set(peerHolds.filter((id) => typeof id === 'string')));
+  setState('established');
+  emit('live_change', { handle: peer });
+  sendNewMessages(peer);
+}
 
-function handleCrdtMessage(msg) {
-  switch (msg.type) {
-    case 'CRDT_SYNC_OFFER': {
-      // A sync offer is answered only from a handle whose connection request
-      // this user accepted in this session. Receiving an offer never adds or
-      // changes a trust entry.
-      const offerFrom = bareHandle(msg.fromHandle);
-      if (!offerFrom || !acceptedPeers.has(offerFrom)) {
-        console.warn('[relay-client] dropped a sync offer from a handle with no accepted request');
-        break;
-      }
-      acceptedPeers.delete(offerFrom);
-      const answer = respondToSyncOffer(offerFrom, msg.offer);
-      if (answer) {
-        sendMessage(answer);
-        connectedPeerHandle = offerFrom;
-        wireDocUpdateForwarding('@' + offerFrom);
-        setState('established');
-        console.log(`[relay-client] CRDT sync answer sent to ${answer.toHandle}`);
-      }
-      break;
-    }
+/** Stop exchanging with one peer. The relay connection itself stays up. */
+function endSession(peer) {
+  const wasLive = sessions.delete(peer);
+  outstandingOffers.delete(peer);
+  if (sessions.size === 0) doc.off('update', onLocalChange);
+  settleState();
+  if (wasLive) emit('live_change', { handle: peer });
+}
 
-    case 'CRDT_SYNC_ANSWER': {
-      // We initiated sync — apply the answer and signal complete. An answer is
-      // applied only from a handle this client sent an offer to.
-      const fromHandle = bareHandle(msg.fromHandle);
-      if (!fromHandle || !outstandingOffers.has(fromHandle)) {
-        console.warn('[relay-client] dropped a sync answer that matches no outstanding offer');
-        break;
-      }
-      outstandingOffers.delete(fromHandle);
-      const complete = completeSyncHandshake(fromHandle, msg.answer, msg.requestId);
-      if (complete) {
-        sendMessage(complete); // SYNC_COMPLETE → relay exits sync path
-        connectedPeerHandle = fromHandle;
-        wireDocUpdateForwarding('@' + fromHandle);
-        setState('established');
-        console.log(`[relay-client] CRDT sync complete with ${fromHandle} — relay exiting sync path`);
-      }
-      break;
-    }
+function endAllSessions() {
+  for (const peer of new Set([...sessions.keys(), ...outstandingOffers])) endSession(peer);
+}
 
+/** The state to rest in once a request or a session is over. */
+function settleState() {
+  if (connectionState === 'idle' || connectionState === 'connecting') return;
+  setState(sessions.size > 0 ? 'established' : 'registered');
+}
+
+/**
+ * The exchange: the requester offers the ids it holds, the accepter answers
+ * with the ids it holds, and each side then sends the messages the other lacks.
+ */
+function handleSyncMessage(msg) {
+  const from = exactHandle(msg.fromHandle);
+  const expected = {
+    // Answered only for a handle whose request this user accepted on this connection.
+    CRDT_SYNC_OFFER: acceptedPeers,
+    // Acted on only from a handle this client sent an offer to.
+    CRDT_SYNC_ANSWER: outstandingOffers,
+    // Applied only from a handle with a live session.
+    CRDT_UPDATE: sessions,
+  }[msg.type];
+  if (!from || !expected.has(from)) {
+    console.warn('[relay-client] dropped a sync message from a handle it was not expected from');
+    return;
   }
+  if (msg.v !== SYNC_VERSION) {
+    console.warn('[relay-client] dropped a sync message in another format');
+    return;
+  }
+
+  if (msg.type === 'CRDT_UPDATE') {
+    receive(from, msg.messages);
+    return;
+  }
+
+  // An offer or an answer is used once.
+  expected.delete(from);
+  if (!Array.isArray(msg.have) || !mayShareThread(from)) {
+    console.warn('[relay-client] refused to start a thread exchange');
+    settleState();
+    return;
+  }
+  if (msg.type === 'CRDT_SYNC_OFFER') {
+    sendSync('CRDT_SYNC_ANSWER', from, { have: heldFrom(from) });
+  } else {
+    sendMessage({ type: 'SYNC_COMPLETE', withHandle: `@${from}` });
+  }
+  startSession(from, msg.have);
 }
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
@@ -565,14 +573,6 @@ function emit(event, data) {
       console.error(`[relay-client] listener error on '${event}':`, err);
     }
   });
-}
-
-/**
- * Bare handle: no leading @, lowercase, trimmed. The same normalization the
- * trust graph is keyed by. Returns '' for anything that is not a string.
- */
-function bareHandle(handle) {
-  return typeof handle === 'string' ? handle.replace(/^@/, '').toLowerCase().trim() : '';
 }
 
 function getMyHandle() {
