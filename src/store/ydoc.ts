@@ -2,12 +2,13 @@
  * ydoc.ts — Local-First Social Y.js document
  *
  * Single Y.js document persisted to IndexedDB via y-indexeddb.
- * All application state lives here. Five maps:
+ * All application state lives here. Six maps:
  *   profile   → identity, preferences, trust_graph (Y.Map), ping_history (Y.Array), channel_memberships (Y.Array)
  *   pings     → ephemeral, keyed by channelId → Y.Array of ping objects
  *   threads   → persistent, keyed by contactId → Y.Array of message objects
  *   channels  → interest channel memberships, keyed by channelId
  *   assets    → thread asset library, keyed by assetId
+ *   blocked   → people this user blocked, keyed by handle without its @
  *
  * Pattern: all nested Y.Arrays are created here and observers attached
  * in useYjs.ts via attachArrayObserver(). Never recreate nested Y types
@@ -100,6 +101,10 @@ export interface AssetEntry {
   sharedAt: string
 }
 
+export interface BlockEntry {
+  blockedAt: string | null     // null if blocked before the date was kept
+}
+
 // ─── TTL constants (ms) ─────────────────────────────────────────────────────
 
 export const PING_TTL: Record<PingType, number> = {
@@ -114,13 +119,14 @@ export const PING_TTL: Record<PingType, number> = {
 
 export const doc = new Y.Doc()
 
-// ─── Five top-level maps ─────────────────────────────────────────────────────
+// ─── Six top-level maps ──────────────────────────────────────────────────────
 
 export const profileMap   = doc.getMap<unknown>('profile')
 export const pingsMap     = doc.getMap<Y.Array<PingObject>>('pings')
 export const threadsMap   = doc.getMap<Y.Array<ThreadMessage>>('threads')
 export const channelsMap  = doc.getMap<ChannelEntry>('channels')
 export const assetsMap    = doc.getMap<AssetEntry>('assets')
+export const blockedMap   = doc.getMap<BlockEntry>('blocked')
 
 // ─── Profile nested Y types (created once, referenced always) ────────────────
 
@@ -286,11 +292,21 @@ export function canCross(contactId: string, crossingType: CrossingType): { ok: t
  * Runs once per load. Entries saved before sharing was a separate step have no
  * grant, so those contacts stay connected and share nothing until this user
  * chooses again. A request left unanswered when the app closed is forgotten.
+ * Someone both blocked and in the contacts is blocked (S4-8).
  */
 export function prepareTrustGraph(): void {
   doc.transact(() => {
+    // Earlier versions kept a list in the profile and never read it.
+    const earlier = profileMap.get('blocked_handles')
+    if (Array.isArray(earlier)) {
+      earlier.forEach((h) => {
+        const handle = String(h).replace(/^@/, '').toLowerCase().trim()
+        if (handle && !isBlocked(handle)) blockedMap.set(handle, { blockedAt: null })
+      })
+      profileMap.delete('blocked_handles')
+    }
     getContacts().forEach((entry, id) => {
-      if (entry.syncStatus === 'pending') getTrustGraphMap().delete(id)
+      if (entry.syncStatus === 'pending' || isBlocked(id)) getTrustGraphMap().delete(id)
       else if (!entry.grantId) {
         getTrustGraphMap().set(id, {
           ...entry, syncStatus: 'synced', grantId: generateId(), grantedBy: 'default', grantedAt: null,
@@ -304,6 +320,28 @@ export function removeContact(contactId: string): void {
   doc.transact(() => {
     getTrustGraphMap().delete(contactId)
   })
+}
+
+/**
+ * Blocking (S4-8): removes the contact, and relay.js then ignores requests from
+ * this handle until the user unblocks it. Here and below, `handle` has no @.
+ */
+export function blockContact(handle: string): void {
+  doc.transact(() => {
+    blockedMap.set(handle, { blockedAt: new Date().toISOString() })
+    removeContact(handle)
+  })
+}
+
+/** Lets requests from this handle through again. Does not bring the contact back. */
+export function unblockHandle(handle: string): void {
+  doc.transact(() => {
+    blockedMap.delete(handle)
+  })
+}
+
+export function isBlocked(handle: string): boolean {
+  return blockedMap.has(handle)
 }
 
 export function getContacts(): Map<string, TrustEntry> {

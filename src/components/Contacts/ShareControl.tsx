@@ -7,7 +7,7 @@
  */
 
 import { useIdentity, useThread, useTrustGraph } from '../../hooks/useYjs'
-import { canCross, updateContactTier } from '../../store/ydoc'
+import { canCross, isBlocked, updateContactTier } from '../../store/ydoc'
 
 export default function ShareControl({ contactId }: { contactId: string }) {
   const entry = useTrustGraph().get(contactId)
@@ -20,6 +20,7 @@ export default function ShareControl({ contactId }: { contactId: string }) {
       <div className={`${box} text-gray-400`}>
         {entry
           ? `Waiting for @${contactId} to accept your request. Nothing you write here is being sent to them.`
+          : isBlocked(contactId) ? `You blocked @${contactId}. Nothing you write here is sent to them, and their requests don't reach you. You can unblock them in Contacts.`
           : `You're not connected with @${contactId}. Nothing you write here is being sent to them.`}
       </div>
     )
