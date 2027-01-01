@@ -87,12 +87,26 @@ interface ThreadDetailProps {
 export function ThreadDetail({ contactId, onBack }: ThreadDetailProps) {
   const identity = useIdentity()
   const messages = useThread(contactId).slice().sort((a, b) => a.sentAt.localeCompare(b.sentAt))
-  const bottomRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const atBottom = useRef(true)
+  const lastTop = useRef(0)
 
   // Scroll to bottom on new messages
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    const box = scrollRef.current
+    atBottom.current = true
+    box?.scrollTo({ top: box.scrollHeight, behavior: 'smooth' })
   }, [messages.length])
+
+  // Stay at the newest message when the on-screen keyboard changes the height
+  const loaded = !!identity
+  useEffect(() => {
+    const box = scrollRef.current
+    if (!box) return
+    const observer = new ResizeObserver(() => { if (atBottom.current) box.scrollTop = box.scrollHeight })
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [loaded])
 
   // Received messages count as read once they have been on screen
   const handle = identity?.handle
@@ -136,7 +150,16 @@ export function ThreadDetail({ contactId, onBack }: ThreadDetailProps) {
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-1">
+      <div
+        ref={scrollRef}
+        onScroll={e => {
+          const { scrollHeight, scrollTop, clientHeight } = e.currentTarget
+          if (scrollHeight - scrollTop - clientHeight < 60) atBottom.current = true
+          else if (scrollTop < lastTop.current) atBottom.current = false
+          lastTop.current = scrollTop
+        }}
+        className="flex-1 overflow-y-auto px-4 py-4 space-y-1"
+      >
         {messages.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center space-y-2">
             <p className="text-gray-500 text-sm">No messages yet</p>
@@ -154,7 +177,6 @@ export function ThreadDetail({ contactId, onBack }: ThreadDetailProps) {
                 showTime={shouldShowTime(msg, i)}
               />
             ))}
-            <div ref={bottomRef} />
           </>
         )}
       </div>

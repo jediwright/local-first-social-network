@@ -10,7 +10,7 @@
  * Thread history persists offline — readable after any prior online session.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ThreadList } from './ThreadList'
 import { ThreadDetail } from './ThreadDetail'
 import { ThreadComposer } from './ThreadComposer'
@@ -19,10 +19,11 @@ import { NewThreadModal } from './NewThreadModal'
 
 type ThreadTab = 'threads' | 'assets'
 
-export function ThreadsView({ openHandle, onThreadOpened, onViewing }: {
+export function ThreadsView({ openHandle, onThreadOpened, onViewing, listRequests = 0 }: {
   openHandle?: string           // open this thread now
   onThreadOpened?: () => void
   onViewing?: (contactId: string | null) => void  // the thread on screen, if any
+  listRequests?: number         // goes up each time the user asks for the list
 } = {}) {
   const [selectedContact, setSelectedContact] = useState<string | null>(null)
   const [showNewThread, setShowNewThread] = useState(false)
@@ -35,6 +36,18 @@ export function ThreadsView({ openHandle, onThreadOpened, onViewing }: {
     setShowNewThread(false)
     onThreadOpened?.()
   }, [openHandle])
+
+  const showList = () => {
+    setSelectedContact(null)
+    setTab('threads')
+  }
+
+  const lastRequest = useRef(listRequests)  // taps from before this view opened don't count
+  useEffect(() => {
+    if (listRequests === lastRequest.current) return
+    lastRequest.current = listRequests
+    showList()
+  }, [listRequests])
 
   const viewing = tab === 'threads' ? selectedContact : null
   useEffect(() => {
@@ -57,7 +70,7 @@ export function ThreadsView({ openHandle, onThreadOpened, onViewing }: {
       {/* Tab bar */}
       <div className="flex border-b border-gray-800 flex-shrink-0">
         <button
-          onClick={() => setTab('threads')}
+          onClick={() => tab === 'threads' ? showList() : setTab('threads')}
           className={`flex-1 py-2.5 text-xs font-medium transition ${
             tab === 'threads' ? 'text-indigo-400 border-b-2 border-indigo-500' : 'text-gray-500 hover:text-gray-300'
           }`}

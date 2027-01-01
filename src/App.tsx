@@ -23,6 +23,7 @@ import OnlineStatus from './components/shared/OnlineStatus'
 import ConnectionRequest from './components/Connection/ConnectionRequest'
 import Notice from './components/shared/Notice'
 import { useInbox } from './hooks/useInbox'
+import { useVisibleArea } from './hooks/useVisibleArea'
 import ContactsView from './components/Contacts/ContactsView'
 
 /** What the notice under the top bar is about: a new connection, or new messages. */
@@ -61,6 +62,8 @@ export function App() {
   const [incomingRequests, setIncomingRequests] = useState<Array<{requestId: string, fromHandle: string}>>([])
   const [notice, setNotice] = useState<AppNotice | null>(null)
   const [viewing, setViewing] = useState<string | null>(null)
+  const [listRequests, setListRequests] = useState(0)  // taps on Threads while already there
+  const area = useVisibleArea()
   const inbox = useInbox()
   const counted = useRef<Map<string, number> | null>(null)
   const prefs = usePreferences()
@@ -154,7 +157,10 @@ export function App() {
   }
 
   return (
-    <div className="h-screen bg-gray-950 flex flex-col overflow-hidden">
+    <div
+      className="fixed inset-x-0 top-0 h-screen bg-gray-950 flex flex-col overflow-hidden"
+      style={area ? { top: area.top, height: area.height } : undefined}
+    >
       <OfflineBanner />
 
       {/* Top bar */}
@@ -211,17 +217,20 @@ export function App() {
             />
           </div>
         )}
-        {view === 'threads'  && <ThreadsView openHandle={pendingThreadHandle || undefined} onThreadOpened={() => setPendingThreadHandle(null)} onViewing={setViewing} />}
+        {view === 'threads'  && <ThreadsView openHandle={pendingThreadHandle || undefined} onThreadOpened={() => setPendingThreadHandle(null)} onViewing={setViewing} listRequests={listRequests} />}
         {view === 'contacts' && <ContactsView onOpenThread={openThread} />}
         {view === 'profile'  && <ProfileView />}
       </main>
 
-      {/* Bottom nav */}
-      <nav className="border-t border-gray-800 flex shrink-0">
+      {/* Bottom nav — makes room for the conversation while the on-screen keyboard is up */}
+      <nav className={`border-t border-gray-800 shrink-0 ${area?.keyboardOpen ? 'hidden' : 'flex'}`}>
         {NAV_ITEMS.map(({ id, label, icon, phase }) => (
           <button
             key={id}
-            onClick={() => setView(id)}
+            onClick={() => {
+              if (id === 'threads' && view === 'threads') setListRequests(n => n + 1)
+              setView(id)
+            }}
             className={`flex-1 flex flex-col items-center gap-1 py-3 text-xs transition ${
               view === id
                 ? 'text-indigo-400'
