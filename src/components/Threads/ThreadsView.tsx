@@ -10,7 +10,7 @@
  * Thread history persists offline — readable after any prior online session.
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ThreadList } from './ThreadList'
 import { ThreadDetail } from './ThreadDetail'
 import { ThreadComposer } from './ThreadComposer'
@@ -19,10 +19,28 @@ import { NewThreadModal } from './NewThreadModal'
 
 type ThreadTab = 'threads' | 'assets'
 
-export function ThreadsView({ initialThreadHandle, onThreadOpened }: { initialThreadHandle?: string, onThreadOpened?: () => void } = {}) {
+export function ThreadsView({ openHandle, onThreadOpened, onViewing }: {
+  openHandle?: string           // open this thread now
+  onThreadOpened?: () => void
+  onViewing?: (contactId: string | null) => void  // the thread on screen, if any
+} = {}) {
   const [selectedContact, setSelectedContact] = useState<string | null>(null)
-  const [showNewThread, setShowNewThread] = useState(!!initialThreadHandle)
+  const [showNewThread, setShowNewThread] = useState(false)
   const [tab, setTab] = useState<ThreadTab>('threads')
+
+  useEffect(() => {
+    if (!openHandle) return
+    setSelectedContact(openHandle)
+    setTab('threads')
+    setShowNewThread(false)
+    onThreadOpened?.()
+  }, [openHandle])
+
+  const viewing = tab === 'threads' ? selectedContact : null
+  useEffect(() => {
+    onViewing?.(viewing)
+    return () => onViewing?.(null)
+  }, [viewing])
 
   const handleSelectThread = (contactId: string) => {
     setSelectedContact(contactId)
@@ -71,6 +89,7 @@ export function ThreadsView({ initialThreadHandle, onThreadOpened }: { initialTh
             <div className="flex flex-col flex-1 overflow-hidden">
               <div className="flex-1 overflow-hidden">
                 <ThreadDetail
+                  key={selectedContact}
                   contactId={selectedContact}
                   onBack={() => setSelectedContact(null)}
                 />
@@ -93,9 +112,8 @@ export function ThreadsView({ initialThreadHandle, onThreadOpened }: { initialTh
       {/* New thread modal */}
       {showNewThread && (
         <NewThreadModal
-          onOpen={(h) => { handleNewThread(h); onThreadOpened?.() }}
-          onClose={() => { setShowNewThread(false); onThreadOpened?.() }}
-          initialHandle={initialThreadHandle || ''}
+          onOpen={handleNewThread}
+          onClose={() => setShowNewThread(false)}
         />
       )}
     </div>

@@ -10,11 +10,14 @@ import { exportLocalState } from '../../store/ydoc'
 import { useState } from 'react'
 import GuardianSettings from '../Contacts/GuardianSettings'
 import UnusedData from './UnusedData'
+import HomeScreenTip from '../shared/HomeScreenTip'
+import { useOnlineStatus } from '../shared/OnlineStatus'
 
 export function ProfileView() {
   const identity = useIdentity()
   const prefs = usePreferences()
   const contacts = useTrustGraph()
+  const { displayStatus } = useOnlineStatus()
   const [copied, setCopied] = useState(false)
   function copyShareLink() {
     const url = `${window.location.origin}/#/connect/@${identity?.handle}`
@@ -116,17 +119,19 @@ export function ProfileView() {
         </div>
       )}
 
-      {/* Handle status */}
+      {/* Relay status */}
       <div className="bg-gray-900 rounded-xl p-4">
         <div className="flex justify-between items-center text-sm">
-          <span className="text-gray-400">Relay registration</span>
-          <span className="text-gray-600 text-xs">
-            {identity.handleRegisteredAt
-              ? `Registered ${new Date(identity.handleRegisteredAt).toLocaleDateString()}`
-              : 'Phase 4 — not yet connected'}
+          <span className="text-gray-400">Relay</span>
+          <span className={`text-xs ${displayStatus === 'relay-connected' ? 'text-emerald-400' : 'text-gray-400'}`}>
+            {displayStatus === 'relay-connected' ? `Connected as @${identity.handle}`
+              : displayStatus === 'offline' ? 'You’re offline'
+              : 'Not connected'}
           </span>
         </div>
       </div>
+
+      <HomeScreenTip hasProfile />
 
       {/* Guardian mode */}
       <GuardianSettings />

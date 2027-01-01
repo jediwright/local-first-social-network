@@ -9,7 +9,8 @@
 
 import { useEffect, useRef } from 'react'
 import { useThread, useIdentity } from '../../hooks/useYjs'
-import { markMessageRead, getAsset } from '../../store/ydoc'
+import { canonicalThreadId, getAsset } from '../../store/ydoc'
+import { markRead } from '../../lib/readMarks'
 import type { ThreadMessage } from '../../store/ydoc'
 
 function formatTime(isoString: string): string {
@@ -93,15 +94,16 @@ export function ThreadDetail({ contactId, onBack }: ThreadDetailProps) {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages.length])
 
-  // Mark unread messages as read on view
+  // Received messages count as read once they have been on screen
+  const handle = identity?.handle
+  const received = messages.filter(m => m.senderId !== handle).length
   useEffect(() => {
-    if (!identity) return
-    messages.forEach(msg => {
-      if (msg.senderId !== identity.handle && !msg.readAt) {
-        markMessageRead(contactId, msg.messageId)
-      }
-    })
-  }, [messages, contactId, identity])
+    if (!handle) return
+    const seen = () => { if (!document.hidden) markRead(canonicalThreadId(handle, contactId), received) }
+    seen()
+    document.addEventListener('visibilitychange', seen)
+    return () => document.removeEventListener('visibilitychange', seen)
+  }, [received, contactId, handle])
 
   if (!identity) return null
 

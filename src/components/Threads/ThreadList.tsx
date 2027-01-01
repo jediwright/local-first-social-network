@@ -11,7 +11,8 @@
  */
 
 import { useMemo } from 'react'
-import { useAllThreads, useIdentity } from '../../hooks/useYjs'
+import { useIdentity } from '../../hooks/useYjs'
+import { useInbox } from '../../hooks/useInbox'
 import type { ThreadMessage } from '../../store/ydoc'
 
 interface ThreadListProps {
@@ -31,10 +32,6 @@ function formatTime(isoString: string): string {
   return 'now'
 }
 
-function getUnreadCount(messages: ThreadMessage[], myHandle: string): number {
-  return messages.filter(m => m.senderId !== myHandle && !m.readAt).length
-}
-
 function getLastMessage(messages: ThreadMessage[]): ThreadMessage | null {
   if (messages.length === 0) return null
   return messages[messages.length - 1]
@@ -42,27 +39,23 @@ function getLastMessage(messages: ThreadMessage[]): ThreadMessage | null {
 
 export function ThreadList({ selectedContactId, onSelectThread, onNewThread }: ThreadListProps) {
   const identity = useIdentity()
-  const allThreads = useAllThreads()
+  const inbox = useInbox()
 
   const sortedThreads = useMemo(() => {
-    const myHandle = identity?.handle ?? ''
-    return Array.from(allThreads.entries())
-      .map(([canonicalKey, messages]) => {
-        const peerHandle = canonicalKey.split(':').find(h => h !== myHandle) ?? canonicalKey
-        return {
-          contactId: peerHandle,
-          messages,
-          lastMessage: getLastMessage(messages),
-          unreadCount: identity ? getUnreadCount(messages, identity.handle) : 0,
-        }
-      })
+    return inbox
+      .map(({ peer, messages, unread }) => ({
+        contactId: peer,
+        messages,
+        lastMessage: getLastMessage(messages),
+        unreadCount: unread,
+      }))
       .filter(t => t.messages.length > 0)
       .sort((a, b) => {
         const aTime = a.lastMessage?.sentAt ?? ''
         const bTime = b.lastMessage?.sentAt ?? ''
         return bTime.localeCompare(aTime)
       })
-  }, [allThreads, identity])
+  }, [inbox])
 
   return (
     <div className="flex flex-col h-full">
