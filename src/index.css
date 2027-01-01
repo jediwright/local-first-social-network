@@ -15,3 +15,10 @@
     box-sizing: border-box;
   }
 }
+
+/* iOS zooms the page when a focused box has text smaller than 16px */
+@media (pointer: coarse) {
+  input, textarea, select {
+    font-size: 16px !important;
+  }
+}
