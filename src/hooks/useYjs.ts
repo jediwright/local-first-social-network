@@ -28,6 +28,7 @@ import {
   threadsMap,
   channelsMap,
   assetsMap,
+  blockedMap,
   getTrustGraphMap,
   getPingHistoryArray,
   getChannelMembershipsArray,
@@ -47,6 +48,7 @@ import {
   type ThreadMessage,
   type ChannelEntry,
   type AssetEntry,
+  type BlockEntry,
 } from '../store/ydoc'
 
 // ─── Utility: canonical array observer attachment ─────────────────────────────
@@ -154,6 +156,16 @@ export function useTrustGraph(): Map<string, TrustEntry> {
   }, [])
 
   return contacts
+}
+
+// ─── Blocked people hook ──────────────────────────────────────────────────────
+
+export function useBlocked(): Map<string, BlockEntry> {
+  const [blocked, setBlocked] = useState<Map<string, BlockEntry>>(new Map())
+
+  useEffect(() => attachMapObserver(blockedMap, setBlocked), [])
+
+  return blocked
 }
 
 // ─── Ping history hook ────────────────────────────────────────────────────────

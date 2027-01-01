@@ -93,6 +93,7 @@ Each of these three operations is a *crossing*: a moment where data leaves the d
 - Trust graph stored locally as Y.Map
 - Four trust tiers: `close`, `contact`, `discoverable`, `guardian`
 - Connecting and sharing are separate: accepting a request shares nothing, and each person starts or stops sharing their own messages
+- Blocking: requests from a blocked handle don't reach you and the other person isn't told; unblock any time in Contacts. It blocks the handle, not the person ([known limits](KNOWN_LIMITS.md))
 - Guardian mode for supervised accounts
 
 **Connection**
@@ -130,6 +131,7 @@ doc.getMap('pings')        → ephemeral ping state, keyed by channel
 doc.getMap('threads')      → persistent thread history, keyed by contactId
 doc.getMap('channels')     → interest channel memberships
 doc.getMap('assets')       → thread asset library, keyed by assetId
+doc.getMap('blocked')      → handles you have blocked
 ```
 
 The trust graph is a `Y.Map` nested inside `profile` — not a server-side database. Tier assignments, connection history, and sync status are all local-first state.

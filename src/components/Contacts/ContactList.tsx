@@ -42,7 +42,7 @@ export default function ContactList({ onSelectContact }: Props) {
 
   if (contacts.size === 0) {
     return (
-      <div className="flex flex-col items-center justify-center h-full gap-2 text-gray-500">
+      <div className="flex flex-col items-center justify-center py-16 gap-2 text-gray-500">
         <span className="text-2xl">⊕</span>
         <p className="text-sm">No contacts yet</p>
         <p className="text-xs text-gray-600">Make a connection to get started</p>

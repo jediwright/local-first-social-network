@@ -17,7 +17,8 @@
  *   Part 4 — relay/server.js. What two connected people exchange: their one
  *            shared thread, in both directions, and nothing else.
  *   Part 5 — relay/server.js. Connecting and sharing are separate: who sends
- *            what, and when, as each person starts and stops.
+ *            what, and when, as each person starts and stops, and what
+ *            blocking someone ends.
  *
  * Run from the repository root, after `npm ci` at the root and in relay/:
  *   node test/sync-guards.mjs
@@ -775,9 +776,52 @@ async function part5() {
   ok('C11 a choice already made is kept, an open request is dropped, and a second load changes nothing',
     fay.store.canCross('kim', 'thread-sync').ok && !entry(fay, 'lee') && once === JSON.stringify([...graph.entries()].sort()));
 
+  // Blocking (S4-8). gus and sam share with each other, then gus blocks sam.
   hush(true);
-  for (const tab of [t, ada, bo, cy, fay]) tab.relay.disconnect();
-  sam.close(); srv.kill(); await sleep(100); hush(false);
+  const gus = await openTab('gus', url); const ivy = await openTab('ivy', url);
+  const asks = async (raw, from, to, id) => { raw.send({ type: 'CONNECTION_REQUEST', fromHandle: from, toHandle: to, requestId: id }); await until(() => raw.got('CONNECTION_REQUEST_ROUTED').some((m) => m.requestId === id)); await settle(); };
+  const shown = (tab, id) => tab.events.some(([e, d]) => e === 'connection_request' && d.requestId === id);
+  await asRaw(gus, sam, 'k1'); gus.store.updateContactTier('sam', 'contact');
+  sam.send({ type: 'CRDT_UPDATE', toHandle: '@gus', v: 2, messages: [message('k-before')] }); await past();
+  sam.q.length = 0; gus.store.blockContact('sam'); gus.store.sendMessage('sam', 'gus', 'gus after');
+  sam.send({ type: 'CRDT_UPDATE', toHandle: '@gus', v: 2, messages: [message('k-after')] }); await past();
+  const cutOff = sync(sam).length === 0 && !entry(gus, 'sam') && thread(gus, 'gus', 'sam').map((m) => m.content).join() === 'text of k-before,gus after';
+  await asks(sam, '@sam', '@gus', 'k2'); const hidden = !shown(gus, 'k2');
+  const untold = sam.q.map((m) => m.type).join();
+  gus.relay.acceptConnectionRequest('k2', '@sam'); await settle();
+  const noAccept = !entry(gus, 'sam') && sam.got('CONNECTION_ACCEPTED').length === 0;
+  const refused = await gus.relay.sendConnectionRequest('@Sam').then(() => '', (e) => e.message);
+  const noAsk = !entry(gus, 'sam') && sam.got('CONNECTION_REQUEST_INCOMING').length === 0;
+  const raw = await rawClient(url, '@samm'); await asks(raw, '@samm', '@gus', 'k3'); hush(false);
+  ok('C12 blocking ends the exchange both ways and keeps what was already there', cutOff);
+  ok('C12 a request from a blocked handle is not shown', hidden);
+  ok('C12 …and the other person is told only that it was routed', untold === 'CONNECTION_REQUEST_ROUTED', untold);
+  ok('C12 a blocked handle cannot be accepted', noAccept);
+  ok('C12 …or asked, and the user is told why', noAsk && /You blocked @sam/.test(refused), refused);
+  ok('C12 another handle still gets through', shown(gus, 'k3'));
+  hush(true); gus.store.prepareTrustGraph(); await asks(sam, '@sam', '@gus', 'k4'); const stays = !shown(gus, 'k4');
+  gus.store.unblockHandle('sam'); const notBack = !entry(gus, 'sam'); await asks(sam, '@sam', '@gus', 'k5');
+  const again = shown(gus, 'k5'); gus.relay.acceptConnectionRequest('k5', '@sam'); await past(); hush(false);
+  ok('C12 a block lasts until the user removes it', stays && again);
+  ok('C12 unblocking does not bring back the contact or the sharing', notBack && entry(gus, 'sam')?.grantedBy === 'default' && sync(sam).length === 0);
+
+  // Blocking someone this user has just asked: their accept changes nothing.
+  hush(true); sam.q.length = 0;
+  const p4 = ivy.relay.sendConnectionRequest('@sam').then(() => 'accepted', () => 'refused'); await until(() => sam.got('CONNECTION_REQUEST_INCOMING').length > 0);
+  ivy.store.blockContact('sam');
+  sam.send({ type: 'CONNECTION_ACCEPT', requestId: sam.got('CONNECTION_REQUEST_INCOMING').pop().requestId, fromHandle: '@ivy', toHandle: '@sam' });
+  const late = (await p4) === 'refused' && !entry(ivy, 'sam');
+  // The list earlier versions saved and never read, with one of them still a contact.
+  ivy.store.profileMap.set('blocked_handles', ['lou', '@Max', 'lou']); share(ivy, 'lou'); share(ivy, 'ned');
+  ivy.store.prepareTrustGraph(); const list = JSON.stringify(ivy.store.blockedMap.toJSON()); ivy.store.prepareTrustGraph(); hush(false);
+  ok('C13 an accept from someone blocked since is not acted on', late);
+  ok('C13 blocks saved by earlier versions take effect, and a second load changes nothing', ['sam', 'lou', 'max'].every(ivy.store.isBlocked)
+    && ivy.store.blockedMap.size === 3 && !ivy.store.profileMap.has('blocked_handles') && list === JSON.stringify(ivy.store.blockedMap.toJSON()));
+  ok('C13 someone both blocked and a contact is blocked; other contacts are kept', contacts(ivy).join() === 'ned');
+
+  hush(true);
+  for (const tab of [t, ada, bo, cy, fay, gus, ivy]) tab.relay.disconnect();
+  sam.close(); raw.close(); srv.kill(); await sleep(100); hush(false);
 }
 
 let failed = false;

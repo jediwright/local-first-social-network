@@ -19,7 +19,7 @@
  */
 
 import {
-  profileMap, doc, addContact, addPendingContact, dropPendingContact, canCross,
+  profileMap, doc, addContact, addPendingContact, dropPendingContact, canCross, isBlocked,
 } from '../store/ydoc';
 import {
   SYNC_VERSION,
@@ -138,6 +138,11 @@ export function sendConnectionRequest(toHandle) {
       return;
     }
 
+    if (isBlocked(peer)) {
+      reject(new Error(`You blocked @${peer}. To connect, unblock them in Contacts first`));
+      return;
+    }
+
     // The entry is written before anything is sent, and the gate reads it.
     addPendingContact(peer);
     const gate = canCross(peer, 'connection-request');
@@ -185,7 +190,7 @@ export function acceptConnectionRequest(requestId, fromHandle) {
   if (!myHandle) return;
 
   const peer = exactHandle(fromHandle);
-  if (!peer) return;
+  if (!peer || isBlocked(peer)) return;
   addContact(peer);
 
   sendMessage({
@@ -391,6 +396,12 @@ function handleMessage(msg) {
       // Someone wants to connect to us — surface to UI. Handles must be in exact form.
       if (!exactHandle(msg.fromHandle)) {
         console.warn('[relay-client] ignored a connection request with a malformed handle');
+        break;
+      }
+      // Nothing is sent back: to the other person it looks like a request
+      // nobody answered (S4-8).
+      if (isBlocked(exactHandle(msg.fromHandle))) {
+        console.log('[relay-client] ignored a connection request from a blocked handle');
         break;
       }
       emit('connection_request', {

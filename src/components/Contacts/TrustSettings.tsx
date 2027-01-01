@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTrustGraph } from '../../hooks/useYjs'
-import { updateContactTier, removeContact, canCross, profileMap } from '../../store/ydoc'
+import { updateContactTier, removeContact, blockContact, canCross } from '../../store/ydoc'
 import ShareControl from './ShareControl'
 
 interface Props {
@@ -30,11 +30,7 @@ export default function TrustSettings({ contactId, onBack, onRemoved }: Props) {
   }
 
   function handleBlock() {
-    removeContact(contactId)
-    // Add to blocked_handles list
-    let blocked = profileMap.get('blocked_handles') as string[] | undefined
-    blocked = blocked ? [...blocked, contactId] : [contactId]
-    profileMap.set('blocked_handles', blocked)
+    blockContact(contactId)
     onRemoved()
   }
 
@@ -103,7 +99,8 @@ export default function TrustSettings({ contactId, onBack, onRemoved }: Props) {
         {/* Block */}
         {confirming === 'block' ? (
           <div className="bg-gray-900 rounded-lg px-4 py-3 space-y-2">
-            <p className="text-sm text-gray-300">Block @{contactId}? This removes them, and they get nothing more from you. They can still send you a request.</p>
+            <p className="text-sm text-gray-300">Block @{contactId}? They're removed from your contacts, get nothing more from you, and their requests won't reach you. They aren't told. You can unblock them in Contacts.</p>
+            <p className="text-xs text-gray-400">This blocks the handle @{contactId}. They could still ask to connect under a different one.</p>
             <div className="flex gap-2">
               <button onClick={handleBlock} className="flex-1 py-2 rounded bg-red-900 hover:bg-red-800 text-red-200 text-sm">Block</button>
               <button onClick={() => setConfirming(null)} className="flex-1 py-2 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm">Cancel</button>

@@ -11,7 +11,7 @@
  */
 
 import { useState, useEffect, useRef } from 'react'
-import { useDocumentReady, useIdentity, useProfileComplete, usePreferences, useTrustGraph } from './hooks/useYjs'
+import { useDocumentReady, useIdentity, useProfileComplete, usePreferences, useTrustGraph, useBlocked } from './hooks/useYjs'
 import { ProfileSetup } from './components/Profile/ProfileSetup'
 import { ProfileView } from './components/Profile/ProfileView'
 import { PingsView } from './components/PingFeed/PingsView'
@@ -87,6 +87,7 @@ export function App() {
   const inbox = useInbox()
   const counted = useRef<Map<string, number> | null>(null)
   const prefs = usePreferences()
+  const blocked = useBlocked()
   const [pendingThreadHandle, setPendingThreadHandle] = useState<string | null>(null)
   const [pendingConnectHandle, setPendingConnectHandle] = useState<string | null>(null)
 
@@ -117,6 +118,12 @@ export function App() {
   useEffect(() => {
     setNotice(prev => prev && prev.peer === viewing ? null : prev)
   }, [viewing])
+
+  // Blocking someone also clears what they already have on screen
+  useEffect(() => {
+    setIncomingRequests(prev => prev.filter(r => !blocked.has(r.fromHandle.replace(/^@/, ''))))
+    setNotice(prev => prev && blocked.has(prev.peer) ? null : prev)
+  }, [blocked])
 
   const unreadTotal = inbox.reduce((n, t) => n + t.unread, 0)
   const noticeUnread = inbox.find(t => t.peer === notice?.peer)?.unread ?? 0

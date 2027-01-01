@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import ContactList from './ContactList'
+import BlockedList from './BlockedList'
 import ContactDetail from './ContactDetail'
 import TrustSettings from './TrustSettings'
 
@@ -43,6 +44,7 @@ export default function ContactsView({ onOpenThread }: Props) {
       </div>
       <div className="flex-1 overflow-y-auto">
         <ContactList onSelectContact={(id) => setPanel({ view: 'detail', contactId: id })} />
+        <BlockedList />
       </div>
     </div>
   )
