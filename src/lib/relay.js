@@ -40,6 +40,10 @@ const RECONNECT_DELAY_MS = 2000;
 const RECONNECT_MAX_DELAY_MS = 30000;
 const RECONNECT_BACKOFF_FACTOR = 1.5;
 const PING_INTERVAL_MS = 25000; // keepalive
+const REQUEST_WAIT_MS = 60000; // how long this user's own request waits for an answer
+// How long an incoming request can be answered. Shorter than the wait above, so
+// an answer sent at the last moment still arrives while the other person waits.
+const ANSWER_WITHIN_MS = 55000;
 const OFFER_WAIT_MS = 1000; // how long to wait to hear what the peer already holds
 
 // ─── State ───────────────────────────────────────────────────────────────────
@@ -77,6 +81,13 @@ const links = new Map();
  * @type {Map<string, { toHandle: string, resolve: Function, reject: Function }>}
  */
 const pendingRequests = new Map();
+
+/**
+ * Incoming requests that can still be answered: requestKey() → deadline. Once
+ * one is closed, accepting it would show a connection on this side only.
+ * @type {Map<string, { until: number, timer: any }>}
+ */
+const openRequests = new Map();
 
 /**
  * Event listeners registered by UI components.
@@ -165,7 +176,7 @@ export function sendConnectionRequest(toHandle) {
         endRequest(requestId);
         reject(new Error(`Connection request to ${toHandle} timed out`));
       }
-    }, 60000);
+    }, REQUEST_WAIT_MS);
   });
 }
 
@@ -178,19 +189,34 @@ function endRequest(requestId) {
   if (![...pendingRequests.values()].some((r) => bareHandle(r.toHandle) === peer)) dropPendingContact(peer);
 }
 
+const requestKey = (requestId, peer) => JSON.stringify([requestId, peer]);
+
+/** Close an incoming request. Returns whether it could still be answered. */
+function closeRequest(requestId, peer) {
+  const key = requestKey(requestId, peer);
+  const open = openRequests.get(key);
+  if (!open) return false;
+  clearTimeout(open.timer);
+  openRequests.delete(key);
+  emit('connection_request_closed', { requestId, fromHandle: `@${peer}` });
+  // Timers stop while the device sleeps, so the clock is checked as well.
+  return Date.now() < open.until;
+}
+
 /**
  * Accept an incoming connection request. This connects the two people. It
  * sends no messages unless this user already chose to share with them.
  * @param {string} requestId
  * @param {string} fromHandle
+ * @returns {boolean} false if nothing was done, because the request has closed
  */
 export function acceptConnectionRequest(requestId, fromHandle) {
   const raw = getMyHandle();
   const myHandle = raw && !raw.startsWith("@") ? `@${raw}` : raw;
-  if (!myHandle) return;
+  if (!myHandle) return false;
 
   const peer = exactHandle(fromHandle);
-  if (!peer || isBlocked(peer)) return;
+  if (!peer || isBlocked(peer) || !isRelayConnected() || !closeRequest(requestId, peer)) return false;
   addContact(peer);
 
   sendMessage({
@@ -201,24 +227,31 @@ export function acceptConnectionRequest(requestId, fromHandle) {
   });
   // After the accept: the relay forwards nothing between the two until it has it.
   link(peer);
+  return true;
 }
 
 /**
- * Reject an incoming connection request.
+ * Reject an incoming connection request. The other person is told, unless this
+ * user has blocked them (S4-8).
  * @param {string} requestId
- * @param {string} fromHandle
+ * @param {string} fromHandle the handle as it arrived, with its @; the relay knows no other form
+ * @returns {boolean} false if nothing was sent, because the request has closed
  */
 export function rejectConnectionRequest(requestId, fromHandle) {
   const raw = getMyHandle();
   const myHandle = raw && !raw.startsWith("@") ? `@${raw}` : raw;
-  if (!myHandle) return;
+  if (!myHandle) return false;
+
+  const peer = exactHandle(fromHandle);
+  if (!peer || isBlocked(peer) || !isRelayConnected() || !closeRequest(requestId, peer)) return false;
 
   sendMessage({
     type: 'CONNECTION_REJECT',
     requestId,
-    fromHandle: fromHandle.toLowerCase().trim(),
+    fromHandle: `@${peer}`,
     toHandle: myHandle,
   });
+  return true;
 }
 
 /**
@@ -241,7 +274,8 @@ export function leaveChannels(channelIds) {
 
 /**
  * Register an event listener.
- * Events: 'state_change', 'connection_request', 'connection_accepted',
+ * Events: 'state_change', 'connection_request', 'connection_request_closed',
+ *         'connection_accepted',
  *         'connection_rejected', 'channel_presence', 'handle_registered',
  *         'handle_taken', 'live_change', 'error'
  *
@@ -322,6 +356,8 @@ function openSocket() {
       endRequest(requestId);
       req.reject(new Error('Relay connection closed before the request was answered'));
     }
+    // Nor can one that arrived on it: the relay has forgotten it.
+    for (const key of [...openRequests.keys()]) closeRequest(...JSON.parse(key));
     setState('idle');
     scheduleReconnect();
   };
@@ -404,6 +440,12 @@ function handleMessage(msg) {
         console.log('[relay-client] ignored a connection request from a blocked handle');
         break;
       }
+      const asker = exactHandle(msg.fromHandle);
+      closeRequest(msg.requestId, asker);
+      openRequests.set(requestKey(msg.requestId, asker), {
+        until: Date.now() + ANSWER_WITHIN_MS,
+        timer: setTimeout(() => closeRequest(msg.requestId, asker), ANSWER_WITHIN_MS),
+      });
       emit('connection_request', {
         requestId: msg.requestId,
         fromHandle: msg.fromHandle,

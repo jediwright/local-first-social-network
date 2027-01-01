@@ -26,9 +26,9 @@
  * PART=4 in the environment runs only that part.
  *
  * Nothing here touches a deployed relay. IndexedDB is replaced by a stub, so
- * persistence is not covered. The browser UI is not covered either: where the
- * UI would act (accepting a request), the test calls the same two functions
- * the UI calls, in the same order.
+ * persistence is not covered. The browser UI is not covered either, apart from
+ * the Accept and Decline buttons, which are pressed without a browser. Elsewhere
+ * the test calls the same functions the UI calls, in the same order.
  */
 import { createRequire } from 'module';
 import { spawn } from 'child_process';
@@ -69,16 +69,26 @@ function hush(on) {
 const work = mkdtempSync(path.join(tmpdir(), 'sync-guards-'));
 writeFileSync(path.join(work, 'idb-stub.mjs'),
   `export class IndexeddbPersistence { constructor() {} once(_e, cb) { queueMicrotask(cb); } on() {} destroy() {} }\n`);
+// Enough of React to call a component once and read what it returns.
+writeFileSync(path.join(work, 'react-stub.mjs'), [
+  `export const useState = (v) => [v, () => {}]; export const useEffect = () => {};`,
+  `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = 'fragment';`,
+].join('\n'));
 writeFileSync(path.join(work, 'entry.mjs'), [
   `export * as relay from ${JSON.stringify(path.join(root, 'src/lib/relay.js'))};`,
   `export * as store from ${JSON.stringify(path.join(root, 'src/store/ydoc.ts'))};`,
   `export * as Y from 'yjs';`,
+  `export { default as ConnectionRequest } from ${JSON.stringify(path.join(root, 'src/components/Connection/ConnectionRequest.tsx'))};`,
 ].join('\n'));
 const bundle = path.join(work, 'client.mjs');
 await esbuild.build({
   entryPoints: [path.join(work, 'entry.mjs')], outfile: bundle, bundle: true, format: 'esm',
   platform: 'node', logLevel: 'silent', absWorkingDir: root, nodePaths: [path.join(root, 'node_modules')],
-  alias: { 'y-indexeddb': path.join(work, 'idb-stub.mjs') },
+  jsx: 'automatic',
+  alias: {
+    'y-indexeddb': path.join(work, 'idb-stub.mjs'),
+    react: path.join(work, 'react-stub.mjs'), 'react/jsx-runtime': path.join(work, 'react-stub.mjs'),
+  },
   define: { 'import.meta.env.VITE_RELAY_URL': '__RELAY_URL__' },
 });
 let tabCount = 0;
@@ -135,6 +145,16 @@ async function accept(from, to) {
   const incoming = to.events.slice(seen[1]).find(isNew)[1];
   to.relay.acceptConnectionRequest(incoming.requestId, incoming.fromHandle);
   await until(() => from.events.slice(seen[0]).some(([e]) => e === 'connection_accepted'));
+}
+// Press a button on the card a request shows, in the component the app uses.
+function press(tab, request, label) {
+  const find = (n) => {
+    if (Array.isArray(n)) return n.map(find).find(Boolean);
+    if (!n?.props) return undefined;
+    if (typeof n.type === 'function') return find(n.type(n.props));
+    return n.type === 'button' && n.props.children === label ? n : find(n.props.children);
+  };
+  find(tab.ConnectionRequest({ incomingRequests: [request] })).props.onClick();
 }
 // …and both people share.
 async function connectTabs(from, to) {
@@ -819,8 +839,53 @@ async function part5() {
     && ivy.store.blockedMap.size === 3 && !ivy.store.profileMap.has('blocked_handles') && list === JSON.stringify(ivy.store.blockedMap.toJSON()));
   ok('C13 someone both blocked and a contact is blocked; other contacts are kept', contacts(ivy).join() === 'ned');
 
+  // The buttons on a request. hal and jo use the app; raw speaks for a third person.
   hush(true);
-  for (const tab of [t, ada, bo, cy, fay, gus, ivy]) tab.relay.disconnect();
+  const hal = await openTab('hal', url); const jo = await openTab('jo', url);
+  const answer = async (label) => {
+    jo.events.length = 0;
+    const asked = hal.relay.sendConnectionRequest('@jo').then((r) => (r.accepted ? 'accepted' : 'declined'), (e) => e.message);
+    await until(() => jo.events.some(([e]) => e === 'connection_request'));
+    press(jo, jo.events.find(([e]) => e === 'connection_request')[1], label);
+    return Promise.race([asked, sleep(1500).then(() => 'no answer')]);
+  };
+  const no = await answer('Decline'); const left = !entry(hal, 'jo') && !entry(jo, 'hal') && hal.relay.getConnectionState() === 'registered';
+  const yes = await answer('Accept');
+  await asks(raw, '@samm', '@jo', 'd1'); const got = shown(jo, 'd1');
+  jo.store.blockContact('samm'); press(jo, { requestId: 'd1', fromHandle: '@samm' }, 'Decline'); await settle(); hush(false);
+  // Time limits run 100 times faster here: 60 s is 0.6 s and 55 s is 0.55 s.
+  hush(true);
+  const realTimeout = globalThis.setTimeout; const realNow = Date.now;
+  const fast = (on) => { globalThis.setTimeout = on ? (f, ms, ...a) => realTimeout(f, ms >= 50000 ? ms / 100 : ms, ...a) : realTimeout; };
+  const order = []; jo.relay.on('connection_request_closed', () => order.push('closed'));
+  const request = async (id) => { await asks(raw, '@kit', '@jo', id); return { requestId: id, fromHandle: '@kit' }; };
+  const answered = () => raw.got('CONNECTION_ACCEPTED').length + raw.got('CONNECTION_REJECTED').length;
+  hal.store.removeContact('jo'); jo.store.removeContact('hal'); jo.events.length = 0; order.length = 0; fast(true);
+  await hal.relay.sendConnectionRequest('@jo').catch((e) => order.push(e.message)); fast(false);
+  const lateCard = jo.events.find(([e]) => e === 'connection_request')[1];
+  press(jo, lateCard, 'Accept'); await settle();
+  const lateAccept = !entry(jo, 'hal') && !entry(hal, 'jo');
+  raw.send({ type: 'REGISTER_HANDLE', handle: '@kit' }); await settle();
+  // The device slept: the timer has not run, but the time has passed.
+  const e1 = await request('e1'); Date.now = () => realNow() + 56000; press(jo, e1, 'Accept'); Date.now = realNow; await settle();
+  const e2 = await request('e2'); Date.now = () => realNow() + 56000; press(jo, e2, 'Decline'); Date.now = realNow; await settle();
+  const slept = !entry(jo, 'kit') && answered() === 0;
+  const e3 = await request('e3'); jo.relay.disconnect(); await until(() => order.length > 4, 500);
+  jo.relay.connect(); await until(() => jo.relay.getConnectionState() === 'registered'); press(jo, e3, 'Accept'); await settle();
+  const cut = !entry(jo, 'kit') && answered() === 0;
+  press(jo, await request('e4'), 'Accept'); await settle(); const inTime = !!entry(jo, 'kit') && answered() === 1; hush(false);
+  ok('C15 a request closes for the person asked before the other stops waiting', order[0] === 'closed' && /timed out/.test(order[1]), order.join());
+  ok('C15 pressing Accept after that connects nobody', lateAccept);
+  ok('C15 …nor does answering after the device slept past the limit', slept);
+  ok('C15 …nor after the relay connection closed', cut);
+  ok('C15 a request answered in time still works', inTime);
+  ok('C14 pressing Decline tells the person who asked', no === 'declined', no);
+  ok('C14 …and leaves no contact on either side', left);
+  ok('C14 they can ask again, and pressing Accept tells them', yes === 'accepted', yes);
+  ok('C14 declining someone blocked since tells them nothing', got && raw.got('CONNECTION_REJECTED').length === 0);
+
+  hush(true);
+  for (const tab of [hal, jo, t, ada, bo, cy, fay, gus, ivy]) tab.relay.disconnect();
   sam.close(); raw.close(); srv.kill(); await sleep(100); hush(false);
 }
 
