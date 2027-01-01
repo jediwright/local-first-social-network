@@ -4,7 +4,7 @@ This file lists design choices in SocialPings that are intentional for the curre
 version but that a reader might reasonably mistake for gaps. Each entry says what the
 limit is, why it exists, and what the planned upgrade path is.
 
-Last updated: 2026-09-02 (before Phase 4 build)
+Last updated: 2027-01-01 (entry 3 added; entries 1 and 2 as of 2026-09-02)
 
 ---
 
@@ -54,6 +54,24 @@ would be tied to a key pair held on your device; the relay would verify a signat
 connection time instead of relying on first-come registration. The registry can stay
 ephemeral under that model — it just becomes unforgeable. Until then, your handle is
 yours by convention and by continued presence, not by proof.
+
+---
+
+## 3. Blocking applies to a handle, not to a person
+
+**What the limit is.** When you block someone, your app stops showing you requests from
+their `@handle` and takes nothing more from it. It can't recognize the same person under
+a different handle. If someone else later takes up the blocked handle, they are blocked
+too. The block is kept on your device, so the relay doesn't know about it, and someone
+you blocked can still find out whether your handle is online.
+
+**Why it exists.** Handles are not proven (entry 2), so the app has nothing firmer than
+the handle to go by. Keeping the block off the relay means no server holds a record of
+who has blocked whom.
+
+**Upgrade path.** The same as entry 2. Once a handle is tied to a key pair, a block can
+apply to the key. That covers a handle that changes hands. It would still not stop
+someone from making a new identity.
 
 ---
 
