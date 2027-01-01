@@ -50,7 +50,7 @@ Changes touching any of the following are **automatically Critical**, regardless
 **Sync and replication semantics**
 
 - What crosses between two people (`src/lib/threadSync.js`, `src/hooks/useYjs.ts`): only messages this user wrote in the one thread the two share, built field by field. The thread is worked out from this user's handle and the handle the relay attaches, never from anything the peer sends. A link goes only with the thread it was saved for. The Y.js document, or any encoded update of it, never leaves the device. Received messages are recorded as the peer's, checked field by field, and added once. Loosening any of these is Critical. Checked by hand with `node test/sync-guards.mjs`.
-- The handshake checks in `src/lib/relay.js`: a connection accept or reject is acted on only as the answer to a request this client sent; a sync offer is answered only from a handle whose request this user accepted on the current relay connection; a sync answer is acted on only from a handle this client sent an offer to; thread messages are applied only from a handle with a live session, and a session ends when the contact is removed. No inbound sync message adds or changes a trust entry. Removing or loosening any of these is Critical. Checked by hand with `node test/sync-guards.mjs`.
+- The handshake checks in `src/lib/relay.js`: a connection accept or reject is acted on only as the answer to a request this client sent; an accept starts no sync by itself; sync messages are read only from a handle linked on the current relay connection, by an accept this user gave or received, and the link ends when the contact is removed or the connection closes; every outgoing sync message passes `canCross()`, so a user who has not chosen to share sends none, not even message ids; an offer from a peer never starts this user's sharing. No inbound sync message adds or changes a trust entry. Removing or loosening any of these is Critical. Checked by hand with `node test/sync-guards.mjs`.
 - `SYNC_VERSION`, in both `src/lib/threadSync.js` and `relay/server.js`: the client and the relay each refuse a sync message in any other format. The two values change together. Removing either check is Critical.
 - `deleteUnusedData()` in `src/store/ydoc.ts` rewrites the saved document after deleting threads that do not include this user's handle. It runs only when the user asks. Running it on its own, or widening what it deletes, is Critical.
 - `y-indexeddb` persistence configuration and `DB_NAME`: changes to how documents are namespaced on the device.
@@ -67,7 +67,7 @@ Changes touching any of the following are **automatically Critical**, regardless
 **Connection/trust separation — S4-1a boundary**
 
 - `syncStatus` (the peer's decision about reachability) and `tier` / `grantedBy` (this user's decision about trust) are recorded independently. Acceptance by a peer must never raise `tier` or set `grantedBy: 'self'`. Any change that lets a remote act widen local trust — including automatic sync-on-accept — is Critical and requires explicit boundary questions answered.
-- `grantedBy: 'self'` is set only from this device's UI (`TrustSettings.tsx`). Changes to where or how it is set are Critical.
+- `grantedBy: 'self'` is set only by `updateContactTier()`, called only from this device's UI (`ShareControl.tsx`, shown in the conversation and in Trust settings, and `TrustSettings.tsx`). `prepareTrustGraph()` runs on load and never grants or restores anything. Changes to where or how it is set are Critical.
 
 **Evidence layer**
 

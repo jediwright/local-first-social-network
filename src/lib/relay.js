@@ -6,21 +6,28 @@
  * Gracefully degrades when relay is offline — all local features continue.
  *
  * Handshake state machine:
- *   idle → connecting → registered → pending_accept → syncing → established
+ *   idle → connecting → registered → pending_accept → established
+ *
+ * Connecting and sharing are separate (S4-1a). An accept links two people and
+ * sends nothing. Each side then sends its own messages once its own user has
+ * chosen to share, whether or not the other has.
  *
  * Message routing:
  *   Relay messages (REGISTER, CONNECTION_REQUEST, etc.) → handled here
- *   Sync messages (CRDT_SYNC_OFFER, CRDT_SYNC_ANSWER, CRDT_UPDATE) → handled
+ *   Sync messages (CRDT_SYNC_OFFER, CRDT_UPDATE) → handled
  *   here; what they may contain is decided in threadSync.js
  */
 
-import { profileMap, doc, addContact } from '../store/ydoc';
+import {
+  profileMap, doc, addContact, addPendingContact, dropPendingContact, canCross,
+} from '../store/ydoc';
 import {
   SYNC_VERSION,
   BATCH_SIZE,
   bareHandle,
   exactHandle,
-  mayShareThread,
+  maySend,
+  mayReceive,
   heldFrom,
   outgoing,
   receive,
@@ -33,10 +40,11 @@ const RECONNECT_DELAY_MS = 2000;
 const RECONNECT_MAX_DELAY_MS = 30000;
 const RECONNECT_BACKOFF_FACTOR = 1.5;
 const PING_INTERVAL_MS = 25000; // keepalive
+const OFFER_WAIT_MS = 1000; // how long to wait to hear what the peer already holds
 
 // ─── State ───────────────────────────────────────────────────────────────────
 
-/** @type {'idle'|'connecting'|'registered'|'pending_accept'|'syncing'|'established'} */
+/** @type {'idle'|'connecting'|'registered'|'pending_accept'|'established'} */
 let connectionState = 'idle';
 
 /** @type {WebSocket|null} */
@@ -48,26 +56,21 @@ let pingTimer = null;
 let reconnectDelay = RECONNECT_DELAY_MS;
 
 /**
- * People this client is exchanging a thread with right now: bare handle → ids
- * of messages the peer is known to hold or has been sent on this connection.
- * @type {Map<string, Set<string>>}
- */
-const sessions = new Map();
-
-/**
- * Handshake bookkeeping for this relay session. Both are keyed by bare
- * handle and cleared when the socket closes.
+ * People connected to this client on this relay connection: bare handle → link.
+ * Someone is added only when this user accepts their request, or when they
+ * accept this user's. Cleared when the socket closes. A sync message from
+ * anyone else is dropped. The sender's handle is the one the relay attaches;
+ * these checks are only as strong as that relay.
  *
- *   acceptedPeers      — requests this user accepted in the UI; a sync offer is
- *                        answered only from one of these, once.
- *   outstandingOffers  — peers this client sent a sync offer to; a sync answer
- *                        is applied only from one of these, once.
+ *   sent    — ids of messages the peer holds or has been sent
+ *   heard   — the peer has said what it holds; listened to once per link
+ *   sharing — this user's messages are being sent to the peer
+ *   caughtUp — everything written before sharing began has been sent
+ *   timer   — set while waiting to hear what the peer holds
  *
- * A sync message from anyone else is dropped. The sender's handle is the one
- * the relay attaches; these checks are only as strong as that relay.
+ * @type {Map<string, { sent: Set<string>, heard: boolean, sharing: boolean, caughtUp: boolean, timer: any }>}
  */
-const acceptedPeers = new Set();
-const outstandingOffers = new Set();
+const links = new Map();
 
 /**
  * Pending outbound connection requests awaiting accept/reject.
@@ -129,6 +132,19 @@ export function sendConnectionRequest(toHandle) {
       return;
     }
 
+    const peer = bareHandle(toHandle);
+    if (!exactHandle(`@${peer}`) || peer === bareHandle(myHandle)) {
+      reject(new Error('That is not a handle you can connect with'));
+      return;
+    }
+
+    // The entry is written before anything is sent, and the gate reads it.
+    addPendingContact(peer);
+    const gate = canCross(peer, 'connection-request');
+    if (!gate.ok) {
+      reject(new Error(`Request not sent: ${gate.reason}`));
+      return;
+    }
     pendingRequests.set(requestId, { toHandle, resolve, reject });
 
     sendMessage({
@@ -141,15 +157,25 @@ export function sendConnectionRequest(toHandle) {
     // Timeout after 60s if no response
     setTimeout(() => {
       if (pendingRequests.has(requestId)) {
-        pendingRequests.delete(requestId);
+        endRequest(requestId);
         reject(new Error(`Connection request to ${toHandle} timed out`));
       }
     }, 60000);
   });
 }
 
+/** Close a request that was not accepted, and forget its entry unless another request needs it. */
+function endRequest(requestId) {
+  const req = pendingRequests.get(requestId);
+  if (!req) return;
+  pendingRequests.delete(requestId);
+  const peer = bareHandle(req.toHandle);
+  if (![...pendingRequests.values()].some((r) => bareHandle(r.toHandle) === peer)) dropPendingContact(peer);
+}
+
 /**
- * Accept an incoming connection request.
+ * Accept an incoming connection request. This connects the two people. It
+ * sends no messages unless this user already chose to share with them.
  * @param {string} requestId
  * @param {string} fromHandle
  */
@@ -158,10 +184,9 @@ export function acceptConnectionRequest(requestId, fromHandle) {
   const myHandle = raw && !raw.startsWith("@") ? `@${raw}` : raw;
   if (!myHandle) return;
 
-  // Record the accept before the send, so the offer that follows is expected.
   const peer = exactHandle(fromHandle);
   if (!peer) return;
-  acceptedPeers.add(peer);
+  addContact(peer);
 
   sendMessage({
     type: 'CONNECTION_ACCEPT',
@@ -169,6 +194,8 @@ export function acceptConnectionRequest(requestId, fromHandle) {
     fromHandle: fromHandle.toLowerCase().trim(),
     toHandle: myHandle,
   });
+  // After the accept: the relay forwards nothing between the two until it has it.
+  link(peer);
 }
 
 /**
@@ -227,18 +254,18 @@ export function on(event, handler) {
 
 /**
  * Current relay connection state.
- * @returns {'idle'|'connecting'|'registered'|'pending_accept'|'syncing'|'established'}
+ * @returns {'idle'|'connecting'|'registered'|'pending_accept'|'established'}
  */
 export function getConnectionState() {
   return connectionState;
 }
 
 /**
- * True while this client is exchanging a thread with the given handle.
+ * True while this user's messages are going to the given handle as they are written.
  * @param {string} handle
  */
 export function isLiveWith(handle) {
-  return sessions.has(bareHandle(handle));
+  return links.get(bareHandle(handle))?.sharing === true;
 }
 
 /**
@@ -284,12 +311,10 @@ function openSocket() {
     console.log(`[relay-client] disconnected (code: ${event.code})`);
     clearPingTimer();
     // The relay forgets a connection when it drops; so does this client.
-    acceptedPeers.clear();
-    outstandingOffers.clear();
-    endAllSessions();
+    unlinkAll();
     // A request sent on this connection cannot be answered on another one.
-    for (const [requestId, req] of pendingRequests) {
-      pendingRequests.delete(requestId);
+    for (const [requestId, req] of [...pendingRequests]) {
+      endRequest(requestId);
       req.reject(new Error('Relay connection closed before the request was answered'));
     }
     setState('idle');
@@ -357,7 +382,7 @@ function handleMessage(msg) {
       settleState();
       const pending = pendingRequests.get(msg.requestId);
       if (pending) {
-        pendingRequests.delete(msg.requestId);
+        endRequest(msg.requestId);
         pending.reject(new Error(`${msg.reason}: ${msg.toHandle} not found on relay`));
       }
       break;
@@ -385,23 +410,19 @@ function handleMessage(msg) {
         break;
       }
       pendingRequests.delete(msg.requestId);
+      // An accept completes this user's own request. If they have removed the
+      // entry since, there is nothing to complete.
+      if (!canCross(peerKey, 'connection-request').ok) {
+        settleState();
+        req.reject(new Error(`You removed @${peerKey} before they answered`));
+        break;
+      }
+      addContact(peerKey);
+      settleState();
+      // The relay says whether it will forward anything between the two.
+      if (msg.syncSignal) link(peerKey);
       req.resolve({ accepted: true, byHandle: msg.byHandle });
       emit('connection_accepted', { requestId: msg.requestId, byHandle: msg.byHandle });
-
-      // Set trust tier on initiator side before sync
-      const trustGraph = profileMap.get('trust_graph');
-      if (!trustGraph || !trustGraph.get(peerKey)) {
-        addContact(peerKey, 'contact');
-      }
-      // The relay says whether sync may begin. If it may, and this user's own
-      // trust entry allows it, open the exchange with this peer.
-      if (msg.syncSignal && mayShareThread(peerKey)) {
-        setState('syncing');
-        outstandingOffers.add(peerKey);
-        sendSync('CRDT_SYNC_OFFER', peerKey, { have: heldFrom(peerKey) });
-      } else {
-        settleState();
-      }
       break;
     }
 
@@ -414,7 +435,7 @@ function handleMessage(msg) {
         break;
       }
       settleState();
-      pendingRequests.delete(msg.requestId);
+      endRequest(msg.requestId);
       req.resolve({ accepted: false, byHandle: msg.byHandle });
       emit('connection_rejected', { requestId: msg.requestId, byHandle: msg.byHandle });
       break;
@@ -434,8 +455,8 @@ function handleMessage(msg) {
       // them as live; if no peer is named, stop treating anyone as live.
       if (msg.code === 'NOT_CONNECTED') {
         const gone = exactHandle(msg.toHandle);
-        if (gone) endSession(gone);
-        else endAllSessions();
+        if (gone) unlink(gone);
+        else unlinkAll();
       }
       emit('error', { code: msg.code, message: msg.message });
       break;
@@ -449,77 +470,103 @@ function handleMessage(msg) {
 
 // ─── Thread exchange ─────────────────────────────────────────────────────────
 
+/** Every sync message goes out through here, and none goes without this user's grant. */
 function sendSync(type, peer, body) {
+  if (!maySend(peer)) return;
   sendMessage({ type, toHandle: `@${peer}`, v: SYNC_VERSION, ...body });
 }
 
-/** Send the peer whatever this user wrote in the shared thread and has not sent yet. */
-function sendNewMessages(peer) {
-  const sent = sessions.get(peer);
-  if (!sent) return;
-  const fresh = outgoing(peer, sent);
-  for (let i = 0; i < fresh.length; i += BATCH_SIZE) {
-    const messages = fresh.slice(i, i + BATCH_SIZE);
-    sendSync('CRDT_UPDATE', peer, { messages });
-    messages.forEach((m) => sent.add(m.messageId));
-  }
+/** Start from nothing with a peer who has just been connected. */
+function link(peer) {
+  unlink(peer);
+  if (links.size === 0) doc.on('update', onLocalChange);
+  links.set(peer, { sent: new Set(), heard: false, sharing: false, caughtUp: false, timer: null });
+  refresh(peer);
+}
+
+/** Forget one peer. The relay connection itself stays up. */
+function unlink(peer) {
+  if (!links.has(peer)) return;
+  stopSharing(peer);
+  links.delete(peer);
+  if (links.size === 0) doc.off('update', onLocalChange);
+}
+
+function unlinkAll() {
+  for (const peer of [...links.keys()]) unlink(peer);
 }
 
 /**
  * Runs after every local change to the document. The change itself is never
- * sent: each live peer's shared thread is read again and only new messages
- * from this user go out. Removing or blocking a contact ends the exchange here.
+ * sent: each linked peer's trust entry and shared thread are read again. This
+ * is how choosing to share, stopping, and removing a contact take effect.
  */
 function onLocalChange(_update, origin) {
   if (origin === 'relay') return;
-  for (const peer of [...sessions.keys()]) {
-    if (mayShareThread(peer)) sendNewMessages(peer);
-    else endSession(peer);
-  }
+  for (const peer of [...links.keys()]) refresh(peer);
 }
 
-function startSession(peer, peerHolds) {
-  if (sessions.size === 0) doc.on('update', onLocalChange);
-  sessions.set(peer, new Set(peerHolds.filter((id) => typeof id === 'string')));
-  setState('established');
+/** Bring one link in step with this user's own trust entry and thread. */
+function refresh(peer) {
+  if (!mayReceive(peer)) unlink(peer);
+  else if (!maySend(peer)) stopSharing(peer);
+  else if (!links.get(peer).sharing) startSharing(peer);
+  else sendNewMessages(peer);
+}
+
+function startSharing(peer) {
+  const l = links.get(peer);
+  l.sharing = true;
+  sendSync('CRDT_SYNC_OFFER', peer, { have: heldFrom(peer) });
+  // A peer who also shares says what it holds, so nothing is sent twice. One
+  // who does not share says nothing, so don't wait long.
+  if (!l.heard) l.timer = setTimeout(() => { l.timer = null; sendNewMessages(peer); }, OFFER_WAIT_MS);
+  settleState();
   emit('live_change', { handle: peer });
   sendNewMessages(peer);
 }
 
-/** Stop exchanging with one peer. The relay connection itself stays up. */
-function endSession(peer) {
-  const wasLive = sessions.delete(peer);
-  outstandingOffers.delete(peer);
-  if (sessions.size === 0) doc.off('update', onLocalChange);
+function stopSharing(peer) {
+  const l = links.get(peer);
+  if (!l.sharing) return;
+  clearTimeout(l.timer);
+  l.timer = null;
+  l.sharing = false;
   settleState();
-  if (wasLive) emit('live_change', { handle: peer });
+  emit('live_change', { handle: peer });
 }
 
-function endAllSessions() {
-  for (const peer of new Set([...sessions.keys(), ...outstandingOffers])) endSession(peer);
+/** Send the peer whatever this user wrote in the shared thread and has not sent yet. */
+function sendNewMessages(peer) {
+  const l = links.get(peer);
+  if (!l?.sharing || l.timer) return;
+  const fresh = outgoing(peer, l.sent);
+  for (let i = 0; i < fresh.length; i += BATCH_SIZE) {
+    const messages = fresh.slice(i, i + BATCH_SIZE);
+    sendSync('CRDT_UPDATE', peer, { messages });
+    messages.forEach((m) => l.sent.add(m.messageId));
+  }
+  if (!l.caughtUp) {
+    l.caughtUp = true;
+    sendMessage({ type: 'SYNC_COMPLETE', withHandle: `@${peer}` });
+  }
 }
 
-/** The state to rest in once a request or a session is over. */
+/** The state to rest in once a request is over or sharing starts or stops. */
 function settleState() {
   if (connectionState === 'idle' || connectionState === 'connecting') return;
-  setState(sessions.size > 0 ? 'established' : 'registered');
+  setState([...links.values()].some((l) => l.sharing) ? 'established' : 'registered');
 }
 
 /**
- * The exchange: the requester offers the ids it holds, the accepter answers
- * with the ids it holds, and each side then sends the messages the other lacks.
+ * From a linked peer only. An offer means the peer shares with this user and
+ * lists this user's messages it already holds; it never starts this user's
+ * sharing and is not answered. An update carries the peer's messages.
  */
 function handleSyncMessage(msg) {
   const from = exactHandle(msg.fromHandle);
-  const expected = {
-    // Answered only for a handle whose request this user accepted on this connection.
-    CRDT_SYNC_OFFER: acceptedPeers,
-    // Acted on only from a handle this client sent an offer to.
-    CRDT_SYNC_ANSWER: outstandingOffers,
-    // Applied only from a handle with a live session.
-    CRDT_UPDATE: sessions,
-  }[msg.type];
-  if (!from || !expected.has(from)) {
+  const l = links.get(from);
+  if (!from || !l) {
     console.warn('[relay-client] dropped a sync message from a handle it was not expected from');
     return;
   }
@@ -530,22 +577,13 @@ function handleSyncMessage(msg) {
 
   if (msg.type === 'CRDT_UPDATE') {
     receive(from, msg.messages);
-    return;
+  } else if (msg.type === 'CRDT_SYNC_OFFER' && !l.heard && Array.isArray(msg.have)) {
+    l.heard = true;
+    msg.have.forEach((id) => { if (typeof id === 'string') l.sent.add(id); });
+    clearTimeout(l.timer);
+    l.timer = null;
+    sendNewMessages(from);
   }
-
-  // An offer or an answer is used once.
-  expected.delete(from);
-  if (!Array.isArray(msg.have) || !mayShareThread(from)) {
-    console.warn('[relay-client] refused to start a thread exchange');
-    settleState();
-    return;
-  }
-  if (msg.type === 'CRDT_SYNC_OFFER') {
-    sendSync('CRDT_SYNC_ANSWER', from, { have: heldFrom(from) });
-  } else {
-    sendMessage({ type: 'SYNC_COMPLETE', withHandle: `@${from}` });
-  }
-  startSession(from, msg.have);
 }
 
 // ─── Utilities ────────────────────────────────────────────────────────────────

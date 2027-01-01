@@ -9,6 +9,9 @@
  *        link attached to one of them.
  *   In:  messages the peer wrote, checked field by field, each added once.
  *
+ * Sending needs this user's own choice to share (canCross in ydoc.ts). Receiving
+ * needs only a connection.
+ *
  * The thread is always worked out here, from this user's handle and the handle
  * the relay attached to the message. A peer cannot name a thread.
  *
@@ -17,7 +20,7 @@
  */
 
 import {
-  doc, threadsMap, assetsMap, getIdentity, getContacts, canonicalThreadId, getOrCreateThread,
+  doc, threadsMap, assetsMap, getIdentity, getContacts, canCross, canonicalThreadId, getOrCreateThread,
 } from '../store/ydoc';
 
 /** Version stamped on every sync message. Both the client and the relay drop any other. */
@@ -31,8 +34,6 @@ const MAX_TITLE = 300;
 
 /** Messages per send. At the limits above, a full batch stays under the relay's 4 MiB cap. */
 export const BATCH_SIZE = 100;
-
-const SYNC_TIERS = new Set(['close', 'contact']);
 
 /**
  * This user's own handle or one they typed: no leading @, lowercase, trimmed.
@@ -60,12 +61,16 @@ const isText = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= 
 const isWebLink = (v) => isText(v, MAX_URL) && /^https?:\/\//i.test(v);
 
 /**
- * True if this user's own trust entry for the peer allows a shared thread.
+ * True if this user has chosen to share the thread with the peer.
  * Here and below, `peer` is a handle without its @, in exact form.
  */
-export function mayShareThread(peer) {
-  if (!HANDLE.test(peer) || peer === myHandle()) return false;
-  return SYNC_TIERS.has(getContacts().get(peer)?.tier);
+export function maySend(peer) {
+  return HANDLE.test(peer) && peer !== myHandle() && canCross(peer, 'thread-sync').ok;
+}
+
+/** True if the peer is a contact, whether or not this user shares with them. */
+export function mayReceive(peer) {
+  return HANDLE.test(peer) && peer !== myHandle() && getContacts().get(peer)?.syncStatus === 'synced';
 }
 
 function sharedThread(peer) {
@@ -85,7 +90,7 @@ export function heldFrom(peer) {
  * @param {Set<string>} skip
  */
 export function outgoing(peer, skip) {
-  if (!mayShareThread(peer)) return [];
+  if (!maySend(peer)) return [];
   const me = myHandle();
   return sharedThread(peer)
     .filter((m) => bareHandle(m.senderId) === me && !skip.has(m.messageId))
@@ -106,7 +111,7 @@ export function outgoing(peer, skip) {
  * @returns {number} how many were new
  */
 export function receive(peer, messages) {
-  if (!Array.isArray(messages) || !myHandle() || !mayShareThread(peer)) return 0;
+  if (!Array.isArray(messages) || !myHandle() || !mayReceive(peer)) return 0;
   const held = new Set(sharedThread(peer).map((m) => m.messageId));
   const fresh = [];
   for (const m of messages) {

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTrustGraph } from '../../hooks/useYjs'
-import { updateContactTier, removeContact, profileMap } from '../../store/ydoc'
+import { updateContactTier, removeContact, canCross, profileMap } from '../../store/ydoc'
+import ShareControl from './ShareControl'
 
 interface Props {
   contactId: string
@@ -37,6 +38,7 @@ export default function TrustSettings({ contactId, onBack, onRemoved }: Props) {
     onRemoved()
   }
 
+  const sharing = canCross(contactId, 'thread-sync').ok
   const isClose = entry.tier === 'close'
 
   return (
@@ -50,15 +52,20 @@ export default function TrustSettings({ contactId, onBack, onRemoved }: Props) {
         </div>
       </div>
 
+      <ShareControl contactId={contactId} />
+
       <div className="flex-1 px-4 py-4 space-y-3">
-        {/* Current tier */}
-        <div className="bg-gray-900 rounded-lg px-4 py-3">
-          <p className="text-xs text-gray-500 uppercase tracking-wider mb-1">Current tier</p>
-          <p className="text-sm font-medium text-gray-100">{entry.tier}</p>
-        </div>
+        {/* Current tier. Close and contact differ only once this user shares. */}
+        {sharing && (
+          <div className="bg-gray-900 rounded-lg px-4 py-3">
+            <p className="text-xs text-gray-500 uppercase tracking-wider mb-1">Current tier</p>
+            <p className="text-sm font-medium text-gray-100">{entry.tier}</p>
+            <p className="text-xs text-gray-400 mt-1">Close contacts are listed first. That's the only difference.</p>
+          </div>
+        )}
 
         {/* Promote / Demote */}
-        {!isClose && (
+        {sharing && !isClose && (
           <button
             onClick={handlePromote}
             className="w-full py-2.5 rounded-lg bg-green-900 hover:bg-green-800 text-green-200 text-sm font-medium transition-colors"
@@ -66,7 +73,7 @@ export default function TrustSettings({ contactId, onBack, onRemoved }: Props) {
             Promote to close
           </button>
         )}
-        {isClose && (
+        {sharing && isClose && (
           <button
             onClick={handleDemote}
             className="w-full py-2.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm font-medium transition-colors"
@@ -78,7 +85,7 @@ export default function TrustSettings({ contactId, onBack, onRemoved }: Props) {
         {/* Remove */}
         {confirming === 'remove' ? (
           <div className="bg-gray-900 rounded-lg px-4 py-3 space-y-2">
-            <p className="text-sm text-gray-300">Remove @{contactId} from your contacts?</p>
+            <p className="text-sm text-gray-300">Remove @{contactId} from your contacts? They get nothing more from you, and keep what they already have.</p>
             <div className="flex gap-2">
               <button onClick={handleRemove} className="flex-1 py-2 rounded bg-red-900 hover:bg-red-800 text-red-200 text-sm">Remove</button>
               <button onClick={() => setConfirming(null)} className="flex-1 py-2 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm">Cancel</button>
@@ -96,7 +103,7 @@ export default function TrustSettings({ contactId, onBack, onRemoved }: Props) {
         {/* Block */}
         {confirming === 'block' ? (
           <div className="bg-gray-900 rounded-lg px-4 py-3 space-y-2">
-            <p className="text-sm text-gray-300">Block @{contactId}? This removes them and prevents future requests.</p>
+            <p className="text-sm text-gray-300">Block @{contactId}? This removes them, and they get nothing more from you. They can still send you a request.</p>
             <div className="flex gap-2">
               <button onClick={handleBlock} className="flex-1 py-2 rounded bg-red-900 hover:bg-red-800 text-red-200 text-sm">Block</button>
               <button onClick={() => setConfirming(null)} className="flex-1 py-2 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm">Cancel</button>

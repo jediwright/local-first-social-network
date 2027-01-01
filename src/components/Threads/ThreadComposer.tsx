@@ -7,8 +7,8 @@
  */
 
 import { useState, useRef, useCallback, useEffect } from 'react'
-import { sendMessage, addAsset, generateId, type AssetEntry } from '../../store/ydoc'
-import { useIdentity } from '../../hooks/useYjs'
+import { sendMessage, addAsset, canCross, generateId, type AssetEntry } from '../../store/ydoc'
+import { useIdentity, useTrustGraph } from '../../hooks/useYjs'
 import { on, isLiveWith } from '../../lib/relay'
 
 interface ThreadComposerProps {
@@ -26,6 +26,8 @@ export function ThreadComposer({ contactId, onSent }: ThreadComposerProps) {
     const offs = [on('state_change', read), on('live_change', read)]
     return () => offs.forEach(off => off())
   }, [contactId])
+  const connected = useTrustGraph().get(contactId)?.syncStatus === 'synced'
+  const sharing = canCross(contactId, 'thread-sync').ok
   const identity = useIdentity()
   const [content, setContent] = useState('')
   const [attachMode, setAttachMode] = useState<AttachmentMode>(null)
@@ -161,8 +163,10 @@ export function ThreadComposer({ contactId, onSent }: ThreadComposerProps) {
         </button>
       </div>
 
-      <p className="text-center text-gray-700 text-xs pb-2">
-        {live ? `Live with @${contactId}` : 'Stored on this device · sends when you next connect'}
+      <p className="text-center text-gray-400 text-xs pb-2 px-4">
+        {live ? `Sending to @${contactId}`
+          : sharing ? 'Saved on this device. To send it, one of you taps Connect and the other accepts'
+          : `What you write stays on this device until you ${connected ? '' : 'connect and '}share`}
       </p>
     </div>
   )

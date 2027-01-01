@@ -1,21 +1,19 @@
 import { useTrustGraph, useIdentity } from '../../hooks/useYjs'
 import { canonicalThreadId, threadsMap } from '../../store/ydoc'
-import type { TrustTier } from '../../store/ydoc'
+import { trustLabel } from './trustLabel'
 
 interface Props {
   onSelectContact: (contactId: string) => void
 }
 
-function tierBadge(tier: TrustTier) {
+function badge(label: string) {
   const styles: Record<string, string> = {
-    close:        'bg-green-900 text-green-300',
-    contact:      'bg-blue-900 text-blue-300',
-    discoverable: 'bg-gray-800 text-gray-400',
-    guardian:     'bg-purple-900 text-purple-300',
+    "you're sharing · close": 'bg-green-900 text-green-300',
+    "you're sharing": 'bg-blue-900 text-blue-300',
   }
   return (
-    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${styles[tier] ?? styles.contact}`}>
-      {tier}
+    <span className={`text-xs px-2 py-0.5 rounded-full font-medium flex-shrink-0 ${styles[label] ?? 'bg-gray-800 text-gray-400'}`}>
+      {label}
     </span>
   )
 }
@@ -71,12 +69,12 @@ export default function ContactList({ onSelectContact }: Props) {
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
                 <span className="text-sm font-medium text-gray-100 truncate">@{contactId}</span>
-                {tierBadge(entry.tier)}
+                {badge(trustLabel(contactId, entry))}
               </div>
               <div className="text-xs text-gray-500 mt-0.5">
                 {lastActivity
                   ? `Last activity ${formatRelative(lastActivity)}`
-                  : `Connected ${formatRelative(entry.connectedAt)}`}
+                  : `${entry.syncStatus === 'pending' ? 'Request sent' : 'Connected'} ${formatRelative(entry.connectedAt)}`}
               </div>
             </div>
             <span className="text-gray-600 text-sm">›</span>

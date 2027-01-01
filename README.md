@@ -58,7 +58,7 @@ client (Y.js / IndexedDB)
 **Three operations go through the relay:**
 
 1. Connection request — client A signals intent to client B; the relay passes the request and the answer
-2. Thread sync — connected clients exchange the one thread two people share, and new messages follow while both are online. Each client sends only messages its own user wrote in that thread
+2. Thread sync — once a user chooses to share with someone they're connected to, their client sends the messages that user wrote in the one thread the two share, and new ones follow while both are online. Each person chooses for themselves
 3. Channel discovery — lightweight interest-channel presence signal, no content stored server-side
 
 The relay forwards sync messages only between two people whose connection request was accepted, and only while both are still connected to it. When either one leaves, it forgets the connection. It keeps no copy of what it forwards. Your threads, pings, and contact list are yours — before they're anyone else's.
@@ -92,7 +92,7 @@ Each of these three operations is a *crossing*: a moment where data leaves the d
 **Contacts**
 - Trust graph stored locally as Y.Map
 - Four trust tiers: `close`, `contact`, `discoverable`, `guardian`
-- Backfilled from thread history on load — contacts appear even without a fresh connection
+- Connecting and sharing are separate: accepting a request shares nothing, and each person starts or stops sharing their own messages
 - Guardian mode for supervised accounts
 
 **Connection**
@@ -211,7 +211,7 @@ The architectural argument: a social network where the user owns the graph, the 
 
 **December 2026.** I paused sync on December 30 to change what a connection shares, and this version turns it back on. Two connected people now exchange the messages in the thread they share, each sending only what they wrote. The Y.js document stays on the device. Everyone needs the current version of the app to sync: the relay refuses the earlier format.
 
-**Phase 4 governance retrofit in progress (September 2026).** The relay and connection protocol already work; what's being added is the governance layer around them, under [`SEAM_DECISIONS.md`](SEAM_DECISIONS.md). The most visible change coming: connecting with someone will no longer automatically sync thread history. Accepting a request makes you *connected*; sharing history requires the user to set a trust level themselves. Every relay operation will also write a local record of what crossed and why.
+**Phase 4 governance retrofit in progress (September 2026).** The relay and connection protocol already work; what's being added is the governance layer around them, under [`SEAM_DECISIONS.md`](SEAM_DECISIONS.md). Connecting with someone no longer sends them anything: accepting a request makes you *connected*, and your messages go to that person only once you choose to share (January 2027). Contacts from earlier versions stay connected and start as not shared. Still to come: every relay operation will write a local record of what crossed and why.
 
 ---
 

@@ -3,8 +3,8 @@
  * local-first-social-network
  *
  * Handles both incoming and outgoing connection request UI.
- * Trust tier is assigned on accept: 'close' or 'contact'. Both share the same
- * thing: the one thread the two people have with each other.
+ * Accepting connects two people and shares nothing. Each then chooses whether
+ * to share, in ShareControl.tsx.
  */
 
 import { useState, useEffect } from 'react';
@@ -14,11 +14,9 @@ import {
   sendConnectionRequest,
   getConnectionState,
 } from '../../lib/relay';
-import { addContact } from '../../store/ydoc';
+import { canCross } from '../../store/ydoc';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
-
-type TrustTier = 'close' | 'contact';
 
 interface IncomingRequest {
   requestId: string;
@@ -29,12 +27,6 @@ interface OutboundState {
   status: 'idle' | 'sending' | 'routed' | 'accepted' | 'rejected' | 'failed';
   toHandle: string;
   errorMessage?: string;
-}
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-function setTrustTier(handle: string, tier: TrustTier) {
-  addContact(handle.replace(/^@/, '').toLowerCase().trim(), tier);
 }
 
 // ─── Incoming request panel ───────────────────────────────────────────────────
@@ -48,13 +40,10 @@ function IncomingRequestCard({
   onDismiss: (requestId: string) => void;
   onConnected?: (handle: string) => void;
 }) {
-  const [selectedTier, setSelectedTier] = useState<TrustTier>('contact');
   const [status, setStatus] = useState<'pending' | 'accepting' | 'rejecting' | 'done'>('pending');
 
   function handleAccept() {
     setStatus('accepting');
-    const cleanHandle = request.fromHandle.replace(/^@/, '');
-    setTrustTier(cleanHandle, selectedTier);
     acceptConnectionRequest(request.requestId, request.fromHandle);
     setTimeout(() => {
       onDismiss(request.requestId);
@@ -93,39 +82,10 @@ function IncomingRequestCard({
           {request.fromHandle} wants to connect
         </p>
         <p className="text-xs text-neutral-500 mt-0.5">
-          If you accept, they get the messages you write to them, and nothing else.
+          {canCross(request.fromHandle, 'thread-sync').ok
+            ? "You already share with them. If you accept, they get every message you've written to them that they don't have yet."
+            : "If you accept, you're connected, but nothing you write is sent to them until you tap Share in your conversation."}
         </p>
-      </div>
-
-      {/* Trust tier selector */}
-      <div className="space-y-2">
-        <label className="block text-xs font-medium text-neutral-600 uppercase tracking-wide">
-          Trust tier
-        </label>
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            onClick={() => setSelectedTier('close')}
-            className={`rounded-xl border px-3 py-2 text-left transition-colors ${
-              selectedTier === 'close'
-                ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                : 'border-neutral-200 text-neutral-600 hover:border-neutral-300'
-            }`}
-          >
-            <span className="block text-sm font-medium">Close</span>
-            <span className="block text-xs opacity-70">People you trust most</span>
-          </button>
-          <button
-            onClick={() => setSelectedTier('contact')}
-            className={`rounded-xl border px-3 py-2 text-left transition-colors ${
-              selectedTier === 'contact'
-                ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                : 'border-neutral-200 text-neutral-600 hover:border-neutral-300'
-            }`}
-          >
-            <span className="block text-sm font-medium">Contact</span>
-            <span className="block text-xs opacity-70">Everyone else</span>
-          </button>
-        </div>
       </div>
 
       {/* Actions */}

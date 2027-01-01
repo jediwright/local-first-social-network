@@ -36,7 +36,7 @@ import {
   pruneAllExpiredPings,
   pruneMalformedThreadKeys,
   pruneMalformedTrustGraphKeys,
-  backfillTrustGraphFromThreads,
+  prepareTrustGraph,
   isOwnThread,
   type Identity,
   type Preferences,
@@ -354,7 +354,7 @@ export function useDocumentReady(): { ready: boolean } {
       pruneAllExpiredPings()
       pruneMalformedThreadKeys()
       pruneMalformedTrustGraphKeys()
-      backfillTrustGraphFromThreads()
+      prepareTrustGraph()
       setReady(true)
     })
   }, [])

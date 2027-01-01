@@ -16,10 +16,13 @@
  *
  *   Part 4 — relay/server.js. What two connected people exchange: their one
  *            shared thread, in both directions, and nothing else.
+ *   Part 5 — relay/server.js. Connecting and sharing are separate: who sends
+ *            what, and when, as each person starts and stops.
  *
  * Run from the repository root, after `npm ci` at the root and in relay/:
  *   node test/sync-guards.mjs
  * Optional argument: the path to another checkout to test instead.
+ * PART=4 in the environment runs only that part.
  *
  * Nothing here touches a deployed relay. IndexedDB is replaced by a stub, so
  * persistence is not covered. The browser UI is not covered either: where the
@@ -117,16 +120,26 @@ const stored = (tab) => Buffer.from(tab.Y.encodeStateAsUpdate(tab.store.doc)).to
 const thread = (tab, a, b) => (tab.store.threadsMap.get([a, b].sort().join(':'))?.toArray() ?? []);
 const text = (tab, a, b) => thread(tab, a, b).map((m) => m.content).sort().join(' | ');
 const message = (id, content = `text of ${id}`) => ({ messageId: id, sentAt: '2026-01-01T00:00:00.000Z', content });
-// Connect two tabs the way the UI does: on Accept, trust entry first, then the accept.
-async function connectTabs(from, to, tier = 'contact') {
+// What ShareControl.tsx does: this user chooses to share with a contact.
+function share(tab, peer, tier = 'contact') { tab.store.addContact(peer); tab.store.updateContactTier(peer, tier); }
+// Sync messages a raw client has received.
+const sync = (c) => c.q.filter((m) => /^CRDT/.test(m.type));
+// Connect two tabs the way the UI does. Accepting shares nothing.
+async function accept(from, to) {
   const a = from.store.getIdentity().handle; const b = to.store.getIdentity().handle;
-  const seen = to.events.length;
+  const seen = [from.events.length, to.events.length];
   from.relay.sendConnectionRequest(`@${b}`).catch(() => {});
   const isNew = ([e, d]) => e === 'connection_request' && d.fromHandle === `@${a}`;
-  await until(() => to.events.slice(seen).some(isNew));
-  const incoming = to.events.slice(seen).find(isNew)[1];
-  to.store.addContact(a, tier);
+  await until(() => to.events.slice(seen[1]).some(isNew));
+  const incoming = to.events.slice(seen[1]).find(isNew)[1];
   to.relay.acceptConnectionRequest(incoming.requestId, incoming.fromHandle);
+  await until(() => from.events.slice(seen[0]).some(([e]) => e === 'connection_accepted'));
+}
+// …and both people share.
+async function connectTabs(from, to) {
+  const a = from.store.getIdentity().handle; const b = to.store.getIdentity().handle;
+  await accept(from, to);
+  for (const [tab, peer] of [[from, b], [to, a]]) if (!tab.store.canCross(peer, 'thread-sync').ok) share(tab, peer);
   await until(() => from.relay.isLiveWith(b) && to.relay.isLiveWith(a), 1500);
 }
 
@@ -151,7 +164,7 @@ async function part1() {
 
   hush(true);
   const user = await openTab('casey', url);
-  user.store.addContact('friend', 'close');
+  share(user, 'friend', 'close');
   user.store.sendMessage('friend', 'casey', 'a private note');
   user.store.addAsset('asset-1', { type: 'link', url: 'https://example.org/private', sharedInThread: 'friend', sharedAt: new Date().toISOString() });
   const other = await rawClient(url, '@stranger');
@@ -164,7 +177,7 @@ async function part1() {
   hush(true);
   other.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', v: 2, have: [] });
   await settle(); hush(false);
-  ok('A1 unsolicited sync offer: no answer sent', other.got('CRDT_SYNC_ANSWER').length === 0);
+  ok('A1 unsolicited sync offer: nothing sent back', sync(other).length === 0);
   ok('A1 unsolicited sync offer: no trust entry created', !contacts(user).includes('stranger'), contacts(user).join(','));
   hush(true);
   anon.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', v: 2, have: [] });
@@ -253,7 +266,7 @@ async function part1() {
   const acceptPat = async (id) => {
     pat.send({ type: 'CONNECTION_REQUEST', fromHandle: '@pat', toHandle: '@casey', requestId: id });
     await until(() => user.events.some(([e, d]) => e === 'connection_request' && d.requestId === id));
-    user.store.addContact('pat', 'contact');
+    share(user, 'pat', 'contact');
     user.relay.acceptConnectionRequest(id, '@pat');
     await until(() => pat.got('CONNECTION_ACCEPTED').some((m) => m.requestId === id));
   };
@@ -263,12 +276,12 @@ async function part1() {
     pat.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', v: 2, have: bad });
     await settle();
   }
-  await acceptPat('good-offer'); pat.q.length = 0;
+  pat.q.length = 0; await acceptPat('good-offer');
   pat.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', v: 2, have: [] });
-  const answered = await until(() => pat.got('CRDT_SYNC_ANSWER').length > 0);
+  const answered = await until(() => pat.got('CRDT_SYNC_OFFER').length > 0);
   hush(false);
   ok('A6 malformed offers from an accepted peer: nothing thrown', errors2.length === 0, errors2.map((e) => e.message).join(' | '));
-  ok('A6 …and a well-formed offer from an accepted peer is still answered', answered);
+  ok('A6 …and sharing still starts with the accepted peer', answered);
 
   const beforePeer = snapshot(user);
   hush(true);
@@ -287,6 +300,7 @@ async function part1() {
   ok('A6 …without replacing the local identity', user.store.getIdentity()?.handle === 'casey', String(user.store.getIdentity()?.handle));
 
   const quinn = await rawClient(url, '@quinn');
+  share(user, 'quinn');
   const offerToQuinn = async () => {
     quinn.q.length = 0;
     user.relay.sendConnectionRequest('@quinn').catch(() => {});
@@ -300,20 +314,19 @@ async function part1() {
   hush(true);
   for (const bad of [...payloads, 'not-an-array', null]) {
     await offerToQuinn();
-    quinn.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', v: 2, have: bad });
+    for (const type of ['CRDT_SYNC_ANSWER', 'CRDT_SYNC_OFFER']) quinn.send({ type, toHandle: '@casey', v: 2, have: bad });
     await settle();
   }
   hush(false);
-  ok('A6 malformed answers to an outstanding offer: nothing thrown', errors2.length === 0, errors2.map((e) => e.message).join(' | '));
-  ok('A6 malformed answers to an outstanding offer: nothing merged', assetsOf(user) === beforeAnswer);
+  ok('A6 malformed replies from a peer this user asked: nothing thrown', errors2.length === 0, errors2.map((e) => e.message).join(' | '));
+  ok('A6 malformed replies from a peer this user asked: nothing merged', assetsOf(user) === beforeAnswer);
   hush(true);
   const offered = await offerToQuinn();
-  quinn.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', v: 2, have: [] });
   quinn.send({ type: 'CRDT_UPDATE', toHandle: '@casey', v: 2, messages: [{ ...message('from-quinn'), link: { url: 'https://example.org/from-quinn' } }] });
   const merged = await until(() => snapshot(user).includes('https://example.org/from-quinn'));
   hush(false);
   process.off('uncaughtException', onErr2);
-  ok('A6 …and a well-formed answer to an outstanding offer is still applied', offered && merged);
+  ok('A6 …and a message from that peer is still applied', offered && merged);
   ok('A6 client still connected after all of the above', user.relay.isRelayConnected());
 
   hush(true);
@@ -340,8 +353,8 @@ async function part2() {
   await until(() => bo.events.some(([e]) => e === 'connection_request'));
   const incoming = bo.events.find(([e]) => e === 'connection_request')?.[1];
   if (incoming) {
-    // What ConnectionRequest.tsx does on Accept: trust entry first, then the accept.
-    bo.store.addContact(incoming.fromHandle.replace(/^@/, '').toLowerCase().trim(), 'contact');
+    // What ConnectionRequest.tsx does on Accept. Both people have chosen to share.
+    share(ada, 'bo'); share(bo, 'ada');
     bo.relay.acceptConnectionRequest(incoming.requestId, incoming.fromHandle);
   }
   const outcome = await Promise.race([request, sleep(3000).then(() => null)]).catch(() => null);
@@ -351,7 +364,7 @@ async function part2() {
   ok('A5 request and accept complete', outcome?.accepted === true);
   ok('A5 both sides reach "established"', ada.relay.getConnectionState() === 'established' && bo.relay.getConnectionState() === 'established',
     `${ada.relay.getConnectionState()} / ${bo.relay.getConnectionState()}`);
-  ok('A5 earlier messages reach the requester', snapshot(ada).includes('earlier history'));
+  ok('A5 earlier messages reach the requester', await until(() => snapshot(ada).includes('earlier history')));
   ok('A5 each side keeps its own identity after sync', ada.store.getIdentity()?.handle === 'ada' && bo.store.getIdentity()?.handle === 'bo',
     `${ada.store.getIdentity()?.handle} / ${bo.store.getIdentity()?.handle}`);
 
@@ -391,7 +404,7 @@ async function part3() {
   const acceptFrom = async (tab, peer, id) => {
     peer.send({ type: 'CONNECTION_REQUEST', fromHandle: '@ben', toHandle: `@${tab.store.getIdentity().handle}`, requestId: id });
     await until(() => tab.events.some(([e, d]) => e === 'connection_request' && d.requestId === id));
-    tab.store.addContact('ben', 'contact');
+    share(tab, 'ben', 'contact');
     tab.relay.acceptConnectionRequest(id, '@ben');
     await until(() => peer.got('CONNECTION_ACCEPTED').length > 0);
   };
@@ -402,14 +415,14 @@ async function part3() {
   await acceptFrom(user, peer, 'r1'); await gone(peer);
   let next = await rawClient(url, '@ben');
   next.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@dana', v: 2, have: [] }); await settle();
-  const r1 = next.got('CRDT_SYNC_ANSWER').length === 0;
+  const r1 = sync(next).length === 0;
   next.close(); user.relay.disconnect();
 
   // Established, then the peer leaves.
   user = await openTab('eli', url); peer = await rawClient(url, '@ben');
   await acceptFrom(user, peer, 'r2');
   peer.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@eli', v: 2, have: [] });
-  const handshake = await until(() => peer.got('CRDT_SYNC_ANSWER').length > 0);
+  const handshake = await until(() => peer.got('CRDT_SYNC_OFFER').length > 0);
   await gone(peer);
   next = await rawClient(url, '@ben');
   let before = snapshot(user);
@@ -422,6 +435,7 @@ async function part3() {
 
   // An offer is outstanding, then the peer leaves.
   user = await openTab('flo', url); peer = await rawClient(url, '@ben');
+  share(user, 'ben');
   user.relay.sendConnectionRequest('@ben').catch(() => {});
   await until(() => peer.got('CONNECTION_REQUEST_INCOMING').length > 0);
   const id = peer.got('CONNECTION_REQUEST_INCOMING')[0]?.requestId;
@@ -437,21 +451,21 @@ async function part3() {
   peer.send({ type: 'CONNECTION_REQUEST', fromHandle: '@ben', toHandle: '@gus', requestId: 'r5' });
   await until(() => user.events.some(([e, d]) => e === 'connection_request' && d.requestId === 'r5')); await gone(peer);
   next = await rawClient(url, '@ben');
-  user.store.addContact('ben', 'contact'); user.relay.acceptConnectionRequest('r5', '@ben'); await settle();
+  share(user, 'ben', 'contact'); user.relay.acceptConnectionRequest('r5', '@ben'); await settle();
   const r5a = next.got('CONNECTION_ACCEPTED').length === 0;
   next.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@gus', v: 2, have: [] }); await settle();
-  const r5b = next.got('CRDT_SYNC_ANSWER').length === 0;
+  const r5b = sync(next).length === 0;
   next.close(); user.relay.disconnect(); srv.kill(); await sleep(100);
   hush(false);
 
-  ok('R1 accepted peer leaves; another socket with its handle gets no sync answer', r1);
+  ok('R1 accepted peer leaves; another socket with its handle gets nothing', r1);
   ok('R2 ordinary handshake with the peer completes first', handshake);
   ok('R2 established peer leaves; another socket with its handle cannot write', r2);
   ok('R4 …and does not receive the user\'s later updates', r4);
   ok('R4 …and the client stops treating the peer as connected', stateAfter === 'registered', stateAfter);
   ok('R3 offer outstanding, peer leaves; another socket with its handle cannot answer it', r3);
   ok('R5 requester leaves before the accept; the accept is not delivered to another socket', r5a);
-  ok('R5 …and that socket gets no sync answer', r5b);
+  ok('R5 …and that socket gets nothing', r5b);
 }
 
 // ─── Part 4: what two connected people exchange ──────────────────────────────
@@ -467,9 +481,9 @@ async function part4() {
 
   hush(true);
   const ada = await openTab('ada', url); const bo = await openTab('bo', url); const eve = await openTab('eve', url);
-  bo.store.addContact('carol', 'close'); bo.store.sendMessage('carol', 'bo', 'bo-only text');
+  share(bo, 'carol', 'close'); bo.store.sendMessage('carol', 'bo', 'bo-only text');
   bo.store.recordPingToHistory({ type: 'status', channelId: 'c', sentAt: '2026-01-01', expiresAt: '2030-01-01', content: 'bo-only ping' });
-  ada.store.addContact('dave', 'close'); ada.store.sendMessage('dave', 'ada', 'ada-only text');
+  share(ada, 'dave', 'close'); ada.store.sendMessage('dave', 'ada', 'ada-only text');
   ada.store.sendMessage('bo', 'ada', 'before, from ada'); bo.store.sendMessage('ada', 'bo', 'before, from bo');
   // The same link sent to two people reaches both.
   const link = 'https://example.org/shared';
@@ -528,10 +542,10 @@ async function part4() {
   const pat = await rawClient(url, '@pat');
   pat.send({ type: 'CONNECTION_REQUEST', fromHandle: '@pat', toHandle: '@bo', requestId: 'p1' });
   await until(() => bo.events.some(([e, d]) => e === 'connection_request' && d.requestId === 'p1'));
-  bo.store.addContact('pat', 'contact'); bo.relay.acceptConnectionRequest('p1', '@pat');
+  share(bo, 'pat', 'contact'); bo.relay.acceptConnectionRequest('p1', '@pat');
   await until(() => pat.got('CONNECTION_ACCEPTED').length > 0);
   pat.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@bo', v: 2, have: [], thread: 'bo:carol', contactId: 'carol', fromHandle: '@carol' });
-  const answered = await until(() => pat.got('CRDT_SYNC_ANSWER').length > 0);
+  const answered = await until(() => pat.got('CRDT_SYNC_OFFER').length > 0);
   await settle();
   const heard = JSON.stringify(pat.q);
   pat.send({ type: 'CRDT_UPDATE', toHandle: '@bo', v: 2, messages: [
@@ -550,23 +564,24 @@ async function part4() {
   const rec = await rawClient(url, '@rec');
   const rawFrames = []; rec.s.on('message', (m) => rawFrames.push(m.toString()));
   const gus = await openTab('gus', url);
-  gus.store.addContact('hal', 'close');
+  share(gus, 'hal', 'close');
   const shareLink = (to, title) => gus.store.addAsset(`${to}-${title}`, { type: 'link', url: link, title, sharedInThread: to, sharedAt: '2026-01-01' });
   gus.store.sendMessage('hal', 'gus', 'hal-only text', shareLink('hal', 'hal-only title'));
   gus.store.sendMessage('rec', 'gus', 'early', shareLink('rec', 'rec title'));
   rec.send({ type: 'CONNECTION_REQUEST', fromHandle: '@rec', toHandle: '@gus', requestId: 'g1' });
   await until(() => gus.events.some(([e, d]) => e === 'connection_request' && d.requestId === 'g1'));
-  gus.store.addContact('rec', 'contact'); gus.relay.acceptConnectionRequest('g1', '@rec');
+  share(gus, 'rec', 'contact'); gus.relay.acceptConnectionRequest('g1', '@rec');
   await until(() => rec.got('CONNECTION_ACCEPTED').length > 0);
   rec.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@gus', v: 2, have: [] });
   await until(() => rec.got('CRDT_UPDATE').length > 0);
   const quietFrom = rawFrames.length;
-  gus.store.sendMessage('hal', 'gus', 'hal-only later'); gus.store.addContact('ivy', 'close'); gus.store.updateContactTier('hal', 'contact'); gus.store.removeContact('ivy');
+  gus.store.sendMessage('hal', 'gus', 'hal-only later'); share(gus, 'ivy', 'close'); gus.store.updateContactTier('hal', 'contact'); gus.store.removeContact('ivy');
   gus.store.sendPing('general', 'gus', 'status', 'ping-only text'); gus.store.joinChannel('club'); gus.store.setPreferences({ ...gus.store.defaultPreferences(), guardianHandle: 'hal' });
   shareLink('', 'saved-only title');
   await settle();
   const nothingSent = rawFrames.length === quietFrom;
   gus.store.sendMessage('rec', 'gus', 'late'); await settle();
+  rec.q.splice(0, rec.q.length, ...rec.got('CRDT_UPDATE'));
   // The other direction of the handshake: this client asks.
   gus.relay.disconnect(); await settle(); gus.relay.connect(); await until(() => gus.relay.getConnectionState() === 'registered');
   gus.relay.sendConnectionRequest('@rec').catch(() => {});
@@ -574,14 +589,14 @@ async function part4() {
   rec.send({ type: 'CONNECTION_ACCEPT', requestId: rec.got('CONNECTION_REQUEST_INCOMING')[0].requestId, fromHandle: '@gus', toHandle: '@rec' });
   await until(() => rec.got('CRDT_SYNC_OFFER').length > 0);
   const held = rec.got('CRDT_UPDATE').flatMap((m) => m.messages.map((x) => x.messageId));
-  rec.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@gus', v: 2, have: [held[0]] }); await settle();
+  rec.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@gus', v: 2, have: [held[0]] }); await settle();
   hush(false);
   const keys = (o) => Object.keys(o).sort().join();
   const frames = rawFrames.map((m) => JSON.parse(m)).filter((m) => m.type.startsWith('CRDT'));
-  const shape = { CRDT_SYNC_OFFER: 'fromHandle,have,toHandle,type,v', CRDT_SYNC_ANSWER: 'fromHandle,have,toHandle,type,v', CRDT_UPDATE: 'fromHandle,messages,toHandle,type,v' };
+  const shape = { CRDT_SYNC_OFFER: 'fromHandle,have,toHandle,type,v', CRDT_UPDATE: 'fromHandle,messages,toHandle,type,v' };
   const sent = frames.flatMap((m) => m.messages ?? []);
   ok('B11 changes outside the shared thread send nothing at all', nothingSent);
-  ok('B11 every sync frame has exactly the expected fields', new Set(frames.map((m) => m.type)).size === 3 && frames.every((m) => keys(m) === shape[m.type]), [...new Set(frames.map(keys))].join(' ; '));
+  ok('B11 every sync frame has exactly the expected fields', new Set(frames.map((m) => m.type)).size === 2 && frames.every((m) => keys(m) === shape[m.type]), [...new Set(frames.map(keys))].join(' ; '));
   ok('B11 every message has exactly the expected fields', sent.map((m) => m.content).join() === 'early,late,late'
     && sent.every((m) => keys(m) === (m.link ? 'content,link,messageId,sentAt' : 'content,messageId,sentAt')) && sent.filter((m) => m.link).every((m) => keys(m.link) === 'title,url'), [...new Set(sent.map(keys))].join(' ; '));
   ok('B11 a link carries the title given in this thread', sent.find((m) => m.link)?.link.title === 'rec title');
@@ -611,11 +626,11 @@ async function part4() {
   const gap = new wes.Y.Doc(); gap.getMap('threads').set('x:y', 'first');
   const before = wes.Y.encodeStateVector(gap); gap.getMap('threads').set('x:z', 'unrelated leftovers');
   wes.Y.applyUpdate(wes.store.doc, wes.Y.encodeStateAsUpdate(gap, before));
-  wes.store.backfillTrustGraphFromThreads();
+  wes.store.prepareTrustGraph();
   const found = wes.store.getUnusedData();
   const exported = JSON.stringify(wes.store.exportLocalState().threads);
   await wes.store.deleteUnusedData(); hush(false);
-  ok('B10 such a thread is counted, left out of the export, and adds no contact', found.threads === 1 && found.unreadable && !exported.includes('unrelated') && exported.includes('own text') && contacts(wes).join() === 'ada', contacts(wes).join());
+  ok('B10 such a thread is counted, left out of the export, and adds no contact', found.threads === 1 && found.unreadable && !exported.includes('unrelated') && exported.includes('own text') && contacts(wes).length === 0, contacts(wes).join());
   ok('B10 deleting it removes its text and links, and keeps the user\'s own', !stored(wes).includes('unrelated') && wes.store.getUnusedData().threads === 0 && !wes.store.getUnusedData().unreadable && text(wes, 'ada', 'wes') === 'own text');
 
   hush(true);
@@ -623,8 +638,154 @@ async function part4() {
   pat.close(); srv.kill(); await sleep(100); hush(false);
 }
 
+// ─── Part 5: connecting and sharing are separate steps (S4-1a, S4-7) ─────────
+async function part5() {
+  const port = 19800 + Math.floor(Math.random() * 300);
+  const url = `ws://127.0.0.1:${port}`;
+  let log = '';
+  const srv = spawn('node', ['server.js'], { cwd: path.join(root, 'relay'), env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  srv.stdout.on('data', (d) => log += d); srv.stderr.on('data', (d) => log += d);
+  await until(() => log.includes('listening'), 5000);
+  const settle = (ms = 300) => sleep(ms);
+  const past = () => sleep(1400); // longer than the client waits to hear what a peer holds
+  const entry = (tab, peer) => tab.store.getContacts().get(peer);
+  const asRaw = async (tab, raw, id) => { // raw asks, tab accepts
+    const h = tab.store.getIdentity().handle;
+    raw.send({ type: 'CONNECTION_REQUEST', fromHandle: '@sam', toHandle: `@${h}`, requestId: id });
+    await until(() => tab.events.some(([e, d]) => e === 'connection_request' && d.requestId === id));
+    tab.relay.acceptConnectionRequest(id, '@sam');
+    await until(() => raw.got('CONNECTION_ACCEPTED').some((m) => m.requestId === id));
+  };
+
+  // The gate table, row by row.
+  hush(true);
+  const t = await openTab('table', url); const g = t.store; hush(false);
+  const row = (peer) => ['connection-request', 'thread-sync', 'channel-discovery'].map((c) => (g.canCross(peer, c).ok ? 'y' : 'n')).join('');
+  const rows = [row('sam')];
+  g.addPendingContact('sam'); rows.push(row('sam'));
+  g.updateContactTier('sam', 'contact'); rows.push(row('sam'));
+  g.removeContact('sam'); g.addContact('sam'); rows.push(row('sam'));
+  for (const tier of ['contact', 'close', 'discoverable', 'guardian']) { g.updateContactTier('sam', tier); rows.push(row('sam')); }
+  g.getTrustGraphMap().set('old', { tier: 'close', connectedAt: '2026-01-01', syncStatus: 'synced' }); rows.push(row('old'));
+  ok('C1 the gate follows the S4-1 table', rows.join() === 'nnn,ynn,ynn,ynn,yyy,yyy,yny,yny,ynn', rows.join());
+
+  // Accepting, in both roles, with text already written on both sides.
+  hush(true);
+  const ada = await openTab('ada', url); const bo = await openTab('bo', url);
+  ada.store.sendMessage('bo', 'ada', 'a1'); bo.store.sendMessage('ada', 'bo', 'b1 from bo');
+  await accept(ada, bo); await past();
+  ada.store.sendMessage('bo', 'ada', 'a2'); bo.store.sendMessage('ada', 'bo', 'b2 from bo'); await settle(); hush(false);
+  ok('C2 accepting moves no messages either way', text(ada, 'ada', 'bo') === 'a1 | a2' && text(bo, 'ada', 'bo') === 'b1 from bo | b2 from bo');
+  ok('C2 both are recorded as connected and not sharing', [entry(ada, 'bo'), entry(bo, 'ada')].every((e) => e?.syncStatus === 'synced' && e.tier === 'discoverable' && e.grantedBy === 'default' && e.grantedAt === null && e.grantId));
+
+  hush(true);
+  ada.store.updateContactTier('bo', 'contact'); await past();
+  const oneWay = text(bo, 'ada', 'bo') === 'a1 | a2 | b1 from bo | b2 from bo' && text(ada, 'ada', 'bo') === 'a1 | a2';
+  ada.store.sendMessage('bo', 'ada', 'a3'); await settle(); hush(false);
+  ok('C3 when one person shares, theirs arrive and the other\'s stay', oneWay);
+  ok('C3 …and what they write next arrives too', text(bo, 'ada', 'bo').includes('a3') && !/from bo/.test(stored(ada)));
+  ok('C3 …and receiving does not start sharing', entry(bo, 'ada').grantedBy === 'default' && !bo.relay.isLiveWith('ada'));
+  hush(true); bo.store.updateContactTier('ada', 'close'); await settle(); hush(false);
+  ok('C4 when the other shares too, both hold the same thread', text(ada, 'ada', 'bo') === 'a1 | a2 | a3 | b1 from bo | b2 from bo' && text(bo, 'ada', 'bo') === text(ada, 'ada', 'bo'));
+
+  hush(true);
+  ada.store.updateContactTier('bo', 'discoverable'); ada.store.sendMessage('bo', 'ada', 'a4 held back');
+  bo.store.sendMessage('ada', 'bo', 'b3'); await settle();
+  const stopped = !stored(bo).includes('a4 held back'); const stillGets = text(ada, 'ada', 'bo').includes('b3');
+  await accept(ada, bo); await past();
+  const notRestarted = !stored(bo).includes('a4 held back') && entry(ada, 'bo').tier === 'discoverable' && entry(bo, 'ada').tier === 'close';
+  ada.store.updateContactTier('bo', 'contact'); await past(); hush(false);
+  ok('C5 stopping holds back what is written next, and the other direction carries on', stopped && stillGets);
+  ok('C5 reconnecting does not restart it, or change either choice', notRestarted);
+  ok('C5 sharing again sends what was held back, once', thread(bo, 'ada', 'bo').filter((m) => m.content === 'a4 held back').length === 1);
+
+  hush(true);
+  ada.relay.disconnect(); await settle(); ada.store.sendMessage('bo', 'ada', 'a5 while apart');
+  ada.relay.connect(); await until(() => ada.relay.getConnectionState() === 'registered'); await settle(1300);
+  const waits = !stored(bo).includes('a5 while apart');
+  await accept(bo, ada); await settle(); hush(false);
+  ok('C6 a remembered choice resumes on the next accepted request, and not before', waits && text(bo, 'ada', 'bo').includes('a5'));
+
+  // What a peer sees on the wire from someone who does not share.
+  hush(true);
+  const sam = await rawClient(url, '@sam'); const cy = await openTab('cy', url);
+  cy.store.sendMessage('sam', 'cy', 'cy early'); await asRaw(cy, sam, 's1');
+  sam.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@cy', v: 2, have: [] });
+  sam.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@cy', v: 2, have: [] });
+  sam.send({ type: 'CRDT_UPDATE', toHandle: '@cy', v: 2, messages: [message('s-1')] });
+  await past(); hush(false);
+  ok('C7 someone not sharing sends no sync message at all, not even ids', sync(sam).length === 0, JSON.stringify(sync(sam)));
+  ok('C7 …and nothing the peer sends changes their choice', entry(cy, 'sam').grantedBy === 'default' && thread(cy, 'cy', 'sam').length === 2);
+  hush(true); cy.store.updateContactTier('sam', 'contact'); await settle(); hush(false);
+  ok('C7 …until they share', sync(sam).map((m) => m.type).join() === 'CRDT_SYNC_OFFER,CRDT_UPDATE');
+
+  // Both share: nothing the other said it holds is sent again.
+  hush(true);
+  const heldId = sam.got('CRDT_UPDATE')[0]?.messages[0].messageId; cy.store.sendMessage('sam', 'cy', 'cy second'); await settle();
+  sam.q.length = 0; await asRaw(cy, sam, 's2');
+  sam.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@cy', v: 2, have: [heldId] }); await past(); hush(false);
+  ok('C8 messages the peer says it holds are not sent again', sam.got('CRDT_UPDATE').flatMap((m) => m.messages).map((m) => m.content).join() === 'cy second');
+
+  // Removing someone ends it, and they stay removed.
+  hush(true);
+  sam.q.length = 0; cy.store.removeContact('sam'); cy.store.sendMessage('sam', 'cy', 'cy after'); cy.store.prepareTrustGraph();
+  sam.send({ type: 'CRDT_UPDATE', toHandle: '@cy', v: 2, messages: [message('s-2')] }); await past(); hush(false);
+  ok('C9 a removed contact gets nothing, adds nothing, and is not added back on load', sync(sam).length === 0 && !contacts(cy).includes('sam') && !thread(cy, 'cy', 'sam').some((m) => m.messageId === 's-2'));
+  hush(true); await asRaw(cy, sam, 's3'); await past(); hush(false);
+  ok('C9 …and connecting again starts without sharing', entry(cy, 'sam')?.grantedBy === 'default' && sync(sam).length === 0);
+
+  // A removal during the wait for the peer's list.
+  hush(true); cy.store.updateContactTier('sam', 'contact'); await sleep(50); cy.store.updateContactTier('sam', 'discoverable'); await past(); hush(false);
+  ok('C9 stopping within the wait sends no messages', sam.got('CRDT_UPDATE').length === 0);
+
+  // Requests: the entry comes first, and goes if nobody accepts.
+  hush(true);
+  const di = await openTab('di', url); let atSend;
+  const p1 = di.relay.sendConnectionRequest('@sam').then((x) => x, (e) => e); atSend = entry(di, 'sam')?.syncStatus;
+  await until(() => sam.got('CONNECTION_REQUEST_INCOMING').length > 0);
+  sam.send({ type: 'CONNECTION_REJECT', requestId: sam.got('CONNECTION_REQUEST_INCOMING').pop().requestId, fromHandle: '@di', toHandle: '@sam' });
+  const declined = (await p1).accepted === false && !entry(di, 'sam');
+  await di.relay.sendConnectionRequest('@nobody').catch(() => {}); const missing = !entry(di, 'nobody');
+  const own = await di.relay.sendConnectionRequest('@di').then(() => false, () => !entry(di, 'di'));
+  share(di, 'sam'); sam.q.length = 0;
+  const p2 = di.relay.sendConnectionRequest('@sam'); await until(() => sam.got('CONNECTION_REQUEST_INCOMING').length > 0);
+  sam.send({ type: 'CONNECTION_REJECT', requestId: sam.got('CONNECTION_REQUEST_INCOMING').pop().requestId, fromHandle: '@di', toHandle: '@sam' });
+  await p2; const keptContact = di.store.canCross('sam', 'thread-sync').ok;
+  di.store.removeContact('sam'); sam.q.length = 0;
+  const p3 = di.relay.sendConnectionRequest('@sam').then(() => 'accepted', () => 'refused'); await until(() => sam.got('CONNECTION_REQUEST_INCOMING').length > 0);
+  di.store.removeContact('sam');
+  sam.send({ type: 'CONNECTION_ACCEPT', requestId: sam.got('CONNECTION_REQUEST_INCOMING').pop().requestId, fromHandle: '@di', toHandle: '@sam' });
+  const withdrawn = (await p3) === 'refused' && !entry(di, 'sam');
+  di.relay.sendConnectionRequest('@sam').catch(() => {}); di.relay.disconnect(); await settle();
+  const dropped = !entry(di, 'sam'); hush(false);
+  ok('C10 a pending entry is written before the request is sent', atSend === 'pending', String(atSend));
+  ok('C10 it goes if the request is declined, fails or is cut off', declined && missing && dropped, [declined, missing, dropped].join());
+  ok('C10 a declined request does not remove an existing contact', keptContact);
+  ok('C10 an accept after the contact was removed does not add them back', withdrawn);
+  ok('C10 no request to this user\'s own handle', own);
+
+  // Entries saved by earlier versions, and a request left open when the app closed.
+  hush(true);
+  const fay = await openTab('fay', url); const graph = fay.store.getTrustGraphMap();
+  graph.set('bo', { tier: 'contact', connectedAt: '2026-01-01', syncStatus: 'offline' });
+  graph.set('gil', { tier: 'close', connectedAt: '2026-01-01', syncStatus: 'synced' });
+  fay.store.addPendingContact('lee'); share(fay, 'kim');
+  fay.store.prepareTrustGraph(); const once = JSON.stringify([...graph.entries()].sort()); fay.store.prepareTrustGraph(); hush(false);
+  ok('C11 earlier contacts stay connected and stop sharing until chosen again', ['bo', 'gil'].every((c) => entry(fay, c).syncStatus === 'synced' && entry(fay, c).grantId && !fay.store.canCross(c, 'thread-sync').ok));
+  ok('C11 a choice already made is kept, an open request is dropped, and a second load changes nothing',
+    fay.store.canCross('kim', 'thread-sync').ok && !entry(fay, 'lee') && once === JSON.stringify([...graph.entries()].sort()));
+
+  hush(true);
+  for (const tab of [t, ada, bo, cy, fay]) tab.relay.disconnect();
+  sam.close(); srv.kill(); await sleep(100); hush(false);
+}
+
 let failed = false;
-try { await part1(); await part2(); await part3(); await part4(); }
+try {
+  for (const [i, part] of [part1, part2, part3, part4, part5].entries()) {
+    if (!process.env.PART || process.env.PART === String(i + 1)) await part();
+  }
+}
 catch (err) { hush(false); failed = true; console.error('test run aborted:', err); }
 finally { rmSync(work, { recursive: true, force: true }); }
 
