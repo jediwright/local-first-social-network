@@ -62,9 +62,9 @@ try {
   b.send({ type: 'CONNECTION_ACCEPT', requestId: 'r1', fromHandle: '@alice', toHandle: '@bob' }); const acc = await a.next('CONNECTION_ACCEPTED'); ok('accept reaches requester', acc?.byHandle === '@bob');
   a.send({ type: 'CONNECTION_REQUEST', fromHandle: '@alice', toHandle: '@bob', requestId: 'r3' }); await b.next('CONNECTION_REQUEST_INCOMING');
   b.send({ type: 'CONNECTION_REJECT', requestId: 'r3', fromHandle: '@alice', toHandle: '@bob' }); const rj = await a.next('CONNECTION_REJECTED'); ok('reject reaches requester', rj?.requestId === 'r3');
-  a.send({ type: 'CRDT_UPDATE', toHandle: '@bob', payload: 'p'.repeat(200000) }); const cu = await b.next('CRDT_UPDATE', 3000); ok('CRDT_UPDATE relayed with fromHandle (200 KB)', cu?.fromHandle === '@alice' && cu?.payload?.length === 200000);
-  a.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@bob' }); ok('CRDT_SYNC_OFFER relayed', !!(await b.next('CRDT_SYNC_OFFER')));
-  b.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@alice' }); ok('CRDT_SYNC_ANSWER relayed', !!(await a.next('CRDT_SYNC_ANSWER')));
+  a.send({ type: 'CRDT_UPDATE', toHandle: '@bob', v: 2, payload: 'p'.repeat(200000) }); const cu = await b.next('CRDT_UPDATE', 3000); ok('CRDT_UPDATE relayed with fromHandle (200 KB)', cu?.fromHandle === '@alice' && cu?.payload?.length === 200000);
+  a.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@bob', v: 2 }); ok('CRDT_SYNC_OFFER relayed', !!(await b.next('CRDT_SYNC_OFFER')));
+  b.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@alice', v: 2 }); ok('CRDT_SYNC_ANSWER relayed', !!(await a.next('CRDT_SYNC_ANSWER')));
   a.send({ type: 'CHANNEL_JOIN', channelIds: ['ch1'] }); const p1 = await a.next('CHANNEL_PRESENCE'); ok('channel join -> presence 1', p1?.memberCount === 1);
   b.send({ type: 'CHANNEL_JOIN', channelIds: ['ch1'] }); const p2 = await a.next('CHANNEL_PRESENCE'); ok('second join -> presence 2', p2?.memberCount === 2);
   b.send({ type: 'CHANNEL_LEAVE', channelIds: ['ch1'] }); const p3 = await a.next('CHANNEL_PRESENCE'); ok('leave -> presence 1', p3?.memberCount === 1);

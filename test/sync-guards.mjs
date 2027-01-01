@@ -1,7 +1,8 @@
 /**
- * test/sync-guards.mjs — checks who the client will sync with.
+ * test/sync-guards.mjs — checks who the client will sync with, and
+ * what it sends them.
  *
- * Runs the real client modules (src/lib/relay.js, src/lib/crdt.js,
+ * Runs the real client modules (src/lib/relay.js, src/lib/threadSync.js,
  * src/store/ydoc.ts) in Node, one copy per simulated user, against two local
  * relays:
  *
@@ -12,6 +13,9 @@
  *   Part 3 — relay/server.js. A connected peer goes away and a different
  *            socket registers the same handle. These checks depend on the
  *            relay in this checkout as much as on the client.
+ *
+ *   Part 4 — relay/server.js. What two connected people exchange: their one
+ *            shared thread, in both directions, and nothing else.
  *
  * Run from the repository root, after `npm ci` at the root and in relay/:
  *   node test/sync-guards.mjs
@@ -45,7 +49,6 @@ async function until(fn, ms = 2000) {
 }
 const results = [];
 const ok = (name, cond, detail = '') => results.push([cond ? 'PASS' : 'FAIL', name, detail]);
-const note = (name, detail) => results.push(['NOTE', name, detail]);
 
 // ─── Browser stand-ins ───────────────────────────────────────────────────────
 globalThis.WebSocket = WebSocket;
@@ -64,7 +67,6 @@ writeFileSync(path.join(work, 'idb-stub.mjs'),
   `export class IndexeddbPersistence { constructor() {} once(_e, cb) { queueMicrotask(cb); } on() {} destroy() {} }\n`);
 writeFileSync(path.join(work, 'entry.mjs'), [
   `export * as relay from ${JSON.stringify(path.join(root, 'src/lib/relay.js'))};`,
-  `export * as crdt from ${JSON.stringify(path.join(root, 'src/lib/crdt.js'))};`,
   `export * as store from ${JSON.stringify(path.join(root, 'src/store/ydoc.ts'))};`,
   `export * as Y from 'yjs';`,
 ].join('\n'));
@@ -110,6 +112,24 @@ function rawClient(url, handle) {
   });
 }
 
+// Everything a tab holds, including bytes the app never shows.
+const stored = (tab) => Buffer.from(tab.Y.encodeStateAsUpdate(tab.store.doc)).toString('latin1');
+const thread = (tab, a, b) => (tab.store.threadsMap.get([a, b].sort().join(':'))?.toArray() ?? []);
+const text = (tab, a, b) => thread(tab, a, b).map((m) => m.content).sort().join(' | ');
+const message = (id, content = `text of ${id}`) => ({ messageId: id, sentAt: '2026-01-01T00:00:00.000Z', content });
+// Connect two tabs the way the UI does: on Accept, trust entry first, then the accept.
+async function connectTabs(from, to, tier = 'contact') {
+  const a = from.store.getIdentity().handle; const b = to.store.getIdentity().handle;
+  const seen = to.events.length;
+  from.relay.sendConnectionRequest(`@${b}`).catch(() => {});
+  const isNew = ([e, d]) => e === 'connection_request' && d.fromHandle === `@${a}`;
+  await until(() => to.events.slice(seen).some(isNew));
+  const incoming = to.events.slice(seen).find(isNew)[1];
+  to.store.addContact(a, tier);
+  to.relay.acceptConnectionRequest(incoming.requestId, incoming.fromHandle);
+  await until(() => from.relay.isLiveWith(b) && to.relay.isLiveWith(a), 1500);
+}
+
 // ─── Part 1: the client by itself, behind a relay that checks nothing ────────
 async function part1() {
   const port = 18600 + Math.floor(Math.random() * 300);
@@ -142,12 +162,12 @@ async function part1() {
 
   // A1 — a sync offer from a handle with no accepted request
   hush(true);
-  other.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', offer: { stateVector: [0] } });
+  other.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', v: 2, have: [] });
   await settle(); hush(false);
   ok('A1 unsolicited sync offer: no answer sent', other.got('CRDT_SYNC_ANSWER').length === 0);
   ok('A1 unsolicited sync offer: no trust entry created', !contacts(user).includes('stranger'), contacts(user).join(','));
   hush(true);
-  anon.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', offer: { stateVector: [0] } });
+  anon.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', v: 2, have: [] });
   await settle(); hush(false);
   ok('A1 sync offer with no sender handle: no trust entry for own handle', !contacts(user).includes('casey'), contacts(user).join(','));
 
@@ -164,36 +184,54 @@ async function part1() {
   ok('A2 unrequested reject: connection state unchanged', user.relay.getConnectionState() === 'registered', user.relay.getConnectionState());
 
   // A3 — a sync answer that answers no offer (from a stranger, and from a real contact)
-  const forged = () => {
-    const d = new user.Y.Doc();
-    d.getMap('profile').set('identity', { handle: 'overwritten' });
-    d.getMap('assets').set('planted', { type: 'link', url: 'https://example.org/planted', sharedInThread: 'x', sharedAt: '' });
-    return Array.from(user.Y.encodeStateAsUpdate(d));
-  };
+  const planted = [{ ...message('planted'), link: { url: 'https://example.org/planted' } }];
   hush(true);
-  other.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', answer: { update: forged() } });
+  other.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', v: 2, have: [], messages: planted });
   const friendRaw = await rawClient(url, '@friend');
-  friendRaw.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', answer: { update: forged() } });
+  friendRaw.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', v: 2, have: [], messages: planted });
   await settle(); hush(false);
   ok('A3 unsolicited sync answer: not applied', snapshot(user) === before);
+  ok('A3 unsolicited sync answer: nothing sent back', friendRaw.got('CRDT_UPDATE').length === 0);
 
-  // A4 — a doc update from a handle that is not the established peer
+  // A4 — a thread message from a handle that is not the established peer
   hush(true);
-  other.send({ type: 'CRDT_UPDATE', toHandle: '@casey', update: forged() });
-  anon.send({ type: 'CRDT_UPDATE', toHandle: '@casey', update: forged() });
-  friendRaw.send({ type: 'CRDT_UPDATE', toHandle: '@casey', update: forged() });
+  other.send({ type: 'CRDT_UPDATE', toHandle: '@casey', v: 2, messages: planted });
+  anon.send({ type: 'CRDT_UPDATE', toHandle: '@casey', v: 2, messages: planted });
+  friendRaw.send({ type: 'CRDT_UPDATE', toHandle: '@casey', v: 2, messages: planted });
   await settle(); hush(false);
-  ok('A4 doc update from a non-peer: not applied', snapshot(user) === before);
+  ok('A4 thread message from a non-peer: not applied', snapshot(user) === before);
+
+  // A7 — handles must be in exact form, whatever the relay lets through
+  const odd = ['@@friend', '@ friend', '@\ufefffriend', '@\u00a0friend', 'friend', '@FRIEND'];
+  const beforeOdd = snapshot(user);
+  hush(true);
+  let surfaced = 0; let answeredOdd = 0;
+  for (const [i, h] of odd.entries()) {
+    const c = await rawClient(url, h);
+    c.send({ type: 'CONNECTION_REQUEST', fromHandle: h, toHandle: '@casey', requestId: `odd-${i}` });
+    await sleep(60);
+    if (user.events.some(([e, d]) => e === 'connection_request' && d.requestId === `odd-${i}`)) surfaced++;
+    user.relay.acceptConnectionRequest(`odd-${i}`, h); // even if something accepted it
+    c.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', v: 2, have: [] });
+    c.send({ type: 'CRDT_UPDATE', toHandle: '@casey', v: 2, messages: planted });
+    await sleep(60);
+    answeredOdd += c.q.filter((m) => /^CRDT|^CONNECTION_ACCEPTED/.test(m.type)).length;
+    c.close();
+  }
+  hush(false);
+  ok('A7 a request from a handle not in exact form is not shown', surfaced === 0, String(surfaced));
+  ok('A7 …gets no accept and no messages', answeredOdd === 0, String(answeredOdd));
+  ok('A7 …and nothing it sends is added', snapshot(user) === beforeOdd);
 
   // A6 — malformed updates do not throw out of the handler, and the client keeps working
   const errors = []; const onErr = (e) => errors.push(e);
   process.on('uncaughtException', onErr);
   hush(true);
   for (const bad of [[255, 255, 255, 255], [1, 2, 3], 'not-an-array', null, { length: 5 }, 4e9]) {
-    other.send({ type: 'CRDT_UPDATE', toHandle: '@casey', update: bad });
-    friendRaw.send({ type: 'CRDT_UPDATE', toHandle: '@casey', update: bad });
-    other.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', answer: { update: bad } });
-    other.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', offer: { stateVector: bad } });
+    other.send({ type: 'CRDT_UPDATE', toHandle: '@casey', v: 2, messages: bad });
+    friendRaw.send({ type: 'CRDT_UPDATE', toHandle: '@casey', v: 2, messages: bad });
+    other.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', v: 2, have: bad });
+    other.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', v: 2, have: bad });
   }
   other.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey' });
   other.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey' });
@@ -205,11 +243,12 @@ async function part1() {
 
   // A6, continued — the same kinds of payload from senders the client does act on:
   // a peer whose request was accepted, the established peer, and a peer this
-  // client sent an offer to. Some of these payloads decode; what is checked is
-  // that none throws, none changes the document, and the client carries on.
+  // client sent an offer to. What is checked is that
+  // none throws, none changes the document, and the client carries on.
   const errors2 = []; const onErr2 = (e) => errors2.push(e);
   process.on('uncaughtException', onErr2);
-  const payloads = [[255, 255, 255, 255], [1, 2, 3], [300, -1], ['x'], []];
+  const payloads = [[255, -1], ['x', null], [{}], [{ messageId: 'a' }], [{ ...message('b'), content: 7 }],
+    [{ ...message('c'), sentAt: 'never' }], [{ ...message('d'), content: 'x'.repeat(2001) }], []];
   const pat = await rawClient(url, '@pat');
   const acceptPat = async (id) => {
     pat.send({ type: 'CONNECTION_REQUEST', fromHandle: '@pat', toHandle: '@casey', requestId: id });
@@ -221,11 +260,11 @@ async function part1() {
   hush(true);
   for (const [i, bad] of payloads.entries()) {
     await acceptPat(`bad-offer-${i}`);
-    pat.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', offer: { stateVector: bad } });
+    pat.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', v: 2, have: bad });
     await settle();
   }
   await acceptPat('good-offer'); pat.q.length = 0;
-  pat.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', offer: { stateVector: [0] } });
+  pat.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@casey', v: 2, have: [] });
   const answered = await until(() => pat.got('CRDT_SYNC_ANSWER').length > 0);
   hush(false);
   ok('A6 malformed offers from an accepted peer: nothing thrown', errors2.length === 0, errors2.map((e) => e.message).join(' | '));
@@ -233,12 +272,15 @@ async function part1() {
 
   const beforePeer = snapshot(user);
   hush(true);
-  for (const bad of [...payloads, 'not-an-array', null, { length: 5 }]) pat.send({ type: 'CRDT_UPDATE', toHandle: '@casey', update: bad });
+  for (const bad of [...payloads, 'not-an-array', null, { length: 5 }]) pat.send({ type: 'CRDT_UPDATE', toHandle: '@casey', v: 2, messages: bad });
+  // Other formats: an encoded document update, and a version this client does not know.
+  pat.send({ type: 'CRDT_UPDATE', toHandle: '@casey', update: [0, 0] });
+  pat.send({ type: 'CRDT_UPDATE', toHandle: '@casey', v: 1, messages: planted });
   await settle(); hush(false);
   ok('A6 malformed updates from the established peer: nothing thrown', errors2.length === 0, errors2.map((e) => e.message).join(' | '));
   ok('A6 malformed updates from the established peer: document unchanged', snapshot(user) === beforePeer);
   hush(true);
-  pat.send({ type: 'CRDT_UPDATE', toHandle: '@casey', update: forged() });
+  pat.send({ type: 'CRDT_UPDATE', toHandle: '@casey', v: 2, messages: planted });
   const applied = await until(() => snapshot(user).includes('https://example.org/planted'));
   hush(false);
   ok('A6 …and a well-formed update from the established peer is still applied', applied);
@@ -258,7 +300,7 @@ async function part1() {
   hush(true);
   for (const bad of [...payloads, 'not-an-array', null]) {
     await offerToQuinn();
-    quinn.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', answer: { update: bad } });
+    quinn.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', v: 2, have: bad });
     await settle();
   }
   hush(false);
@@ -266,9 +308,8 @@ async function part1() {
   ok('A6 malformed answers to an outstanding offer: nothing merged', assetsOf(user) === beforeAnswer);
   hush(true);
   const offered = await offerToQuinn();
-  const late = new user.Y.Doc();
-  late.getMap('assets').set('from-quinn', { type: 'link', url: 'https://example.org/from-quinn', sharedInThread: 'x', sharedAt: '' });
-  quinn.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', answer: { update: Array.from(user.Y.encodeStateAsUpdate(late)) } });
+  quinn.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@casey', v: 2, have: [] });
+  quinn.send({ type: 'CRDT_UPDATE', toHandle: '@casey', v: 2, messages: [{ ...message('from-quinn'), link: { url: 'https://example.org/from-quinn' } }] });
   const merged = await until(() => snapshot(user).includes('https://example.org/from-quinn'));
   hush(false);
   process.off('uncaughtException', onErr2);
@@ -293,8 +334,7 @@ async function part2() {
   hush(true);
   const ada = await openTab('ada', url);     // sends the request
   const bo = await openTab('bo', url);       // accepts it
-  bo.store.addContact('someone-else', 'close');
-  bo.store.sendMessage('someone-else', 'bo', 'earlier history');
+  bo.store.sendMessage('ada', 'bo', 'earlier history');
 
   const request = ada.relay.sendConnectionRequest('@bo');
   await until(() => bo.events.some(([e]) => e === 'connection_request'));
@@ -311,39 +351,26 @@ async function part2() {
   ok('A5 request and accept complete', outcome?.accepted === true);
   ok('A5 both sides reach "established"', ada.relay.getConnectionState() === 'established' && bo.relay.getConnectionState() === 'established',
     `${ada.relay.getConnectionState()} / ${bo.relay.getConnectionState()}`);
-  ok('A5 sync answer merged on the requester', snapshot(ada).includes('earlier history'));
+  ok('A5 earlier messages reach the requester', snapshot(ada).includes('earlier history'));
   ok('A5 each side keeps its own identity after sync', ada.store.getIdentity()?.handle === 'ada' && bo.store.getIdentity()?.handle === 'bo',
     `${ada.store.getIdentity()?.handle} / ${bo.store.getIdentity()?.handle}`);
 
-  // Live updates, both directions. Uses a top-level asset entry so the result
-  // does not depend on how thread arrays merge.
+  // Live messages, both directions.
   hush(true);
-  bo.store.addAsset('from-bo', { type: 'link', url: 'https://example.org/bo', sharedInThread: 'ada', sharedAt: '' });
-  const toRequester = await until(() => snapshot(ada).includes('https://example.org/bo'), 1500);
-  ada.store.addAsset('from-ada', { type: 'link', url: 'https://example.org/ada', sharedInThread: 'bo', sharedAt: '' });
-  const toAccepter = await until(() => snapshot(bo).includes('https://example.org/ada'), 1500);
+  bo.store.sendMessage('ada', 'bo', 'live from bo');
+  const toRequester = await until(() => text(ada, 'ada', 'bo').includes('live from bo'), 1500);
+  ada.store.sendMessage('bo', 'ada', 'live from ada');
+  const toAccepter = await until(() => text(bo, 'ada', 'bo').includes('live from ada'), 1500);
   // A peer's profile write must not replace this device's profile.
   ada.store.setPreferences({ ...ada.store.defaultPreferences(), guardianHandle: 'changed-by-ada' });
   await sleep(400);
   hush(false);
-  ok('A5 live update reaches the requester', toRequester);
-  // Reported, not asserted: the handshake sends the accepter's document to the
-  // requester but not the reverse, so the accepter cannot yet integrate the
-  // requester's later updates. That is how the handshake behaved before these
-  // checks existed; changing what a handshake replicates is a separate change.
-  note('live update reaches the accepter', toAccepter ? 'yes' : `no (updates waiting on missing history: ${bo.store.doc.store.pendingStructs ? 'yes' : 'no'})`);
-  note('contacts after sync', `requester: ${contacts(ada).join(',') || '-'} · accepter: ${contacts(bo).join(',') || '-'}`);
+  ok('A5 live message reaches the requester', toRequester);
+  ok('A5 live message reaches the accepter', toAccepter);
   ok('A5 a peer\'s preferences change does not replace the local preferences', bo.store.getPreferences()?.guardianHandle === 'guardian-of-bo',
     String(bo.store.getPreferences()?.guardianHandle));
   ok('A5 each side keeps its own identity after live updates', ada.store.getIdentity()?.handle === 'ada' && bo.store.getIdentity()?.handle === 'bo',
     `${ada.store.getIdentity()?.handle} / ${bo.store.getIdentity()?.handle}`);
-
-  // Thread messages are reported, not asserted: delivery to the other user is a known open issue.
-  hush(true);
-  bo.store.sendMessage('ada', 'bo', 'hello from bo');
-  const threadSeen = await until(() => snapshot(ada).includes('hello from bo'), 1500);
-  hush(false);
-  note('thread message from accepter visible to requester', threadSeen ? 'yes' : 'no (known open issue; not part of this check)');
 
   hush(true);
   ada.relay.disconnect(); bo.relay.disconnect(); srv.kill(); await sleep(100); hush(false);
@@ -359,11 +386,7 @@ async function part3() {
   await until(() => log.includes('listening'), 5000);
   const settle = () => sleep(300);
   const gone = async (c) => { await new Promise((r) => { c.s.on('close', r); c.s.close(); }); await sleep(150); };
-  const planted = (tab) => {
-    const d = new tab.Y.Doc();
-    d.getMap('assets').set('planted', { type: 'link', url: 'https://example.org/planted', sharedInThread: 'x', sharedAt: '' });
-    return Array.from(tab.Y.encodeStateAsUpdate(d));
-  };
+  const planted = [message('planted')];
   // The peer asks, and the user accepts the way ConnectionRequest.tsx does.
   const acceptFrom = async (tab, peer, id) => {
     peer.send({ type: 'CONNECTION_REQUEST', fromHandle: '@ben', toHandle: `@${tab.store.getIdentity().handle}`, requestId: id });
@@ -378,21 +401,21 @@ async function part3() {
   let user = await openTab('dana', url); let peer = await rawClient(url, '@ben');
   await acceptFrom(user, peer, 'r1'); await gone(peer);
   let next = await rawClient(url, '@ben');
-  next.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@dana', offer: { stateVector: [0] } }); await settle();
+  next.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@dana', v: 2, have: [] }); await settle();
   const r1 = next.got('CRDT_SYNC_ANSWER').length === 0;
   next.close(); user.relay.disconnect();
 
   // Established, then the peer leaves.
   user = await openTab('eli', url); peer = await rawClient(url, '@ben');
   await acceptFrom(user, peer, 'r2');
-  peer.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@eli', offer: { stateVector: [0] } });
+  peer.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@eli', v: 2, have: [] });
   const handshake = await until(() => peer.got('CRDT_SYNC_ANSWER').length > 0);
   await gone(peer);
   next = await rawClient(url, '@ben');
   let before = snapshot(user);
-  next.send({ type: 'CRDT_UPDATE', toHandle: '@eli', update: planted(user) }); await settle();
+  next.send({ type: 'CRDT_UPDATE', toHandle: '@eli', v: 2, messages: planted }); await settle();
   const r2 = snapshot(user) === before;
-  user.store.addAsset('later', { type: 'link', url: 'https://example.org/later', sharedInThread: 'x', sharedAt: '' }); await settle();
+  user.store.sendMessage('ben', 'eli', 'later'); await settle();
   const r4 = next.got('CRDT_UPDATE').length === 0;
   const stateAfter = user.relay.getConnectionState();
   next.close(); user.relay.disconnect();
@@ -405,7 +428,7 @@ async function part3() {
   peer.send({ type: 'CONNECTION_ACCEPT', requestId: id, fromHandle: '@flo', toHandle: '@ben' });
   await until(() => peer.got('CRDT_SYNC_OFFER').length > 0); await gone(peer);
   next = await rawClient(url, '@ben'); before = snapshot(user);
-  next.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@flo', answer: { update: planted(user) }, requestId: id }); await settle();
+  next.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@flo', v: 2, have: [], messages: planted }); await settle();
   const r3 = snapshot(user) === before;
   next.close(); user.relay.disconnect();
 
@@ -416,7 +439,7 @@ async function part3() {
   next = await rawClient(url, '@ben');
   user.store.addContact('ben', 'contact'); user.relay.acceptConnectionRequest('r5', '@ben'); await settle();
   const r5a = next.got('CONNECTION_ACCEPTED').length === 0;
-  next.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@gus', offer: { stateVector: [0] } }); await settle();
+  next.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@gus', v: 2, have: [] }); await settle();
   const r5b = next.got('CRDT_SYNC_ANSWER').length === 0;
   next.close(); user.relay.disconnect(); srv.kill(); await sleep(100);
   hush(false);
@@ -431,8 +454,177 @@ async function part3() {
   ok('R5 …and that socket gets no sync answer', r5b);
 }
 
+// ─── Part 4: what two connected people exchange ──────────────────────────────
+async function part4() {
+  const port = 19500 + Math.floor(Math.random() * 300);
+  const url = `ws://127.0.0.1:${port}`;
+  let log = '';
+  const srv = spawn('node', ['server.js'], { cwd: path.join(root, 'relay'), env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  srv.stdout.on('data', (d) => log += d); srv.stderr.on('data', (d) => log += d);
+  await until(() => log.includes('listening'), 5000);
+  const settle = () => sleep(300);
+  const same = (x, y, a, b) => text(x, a, b) === text(y, a, b);
+
+  hush(true);
+  const ada = await openTab('ada', url); const bo = await openTab('bo', url); const eve = await openTab('eve', url);
+  bo.store.addContact('carol', 'close'); bo.store.sendMessage('carol', 'bo', 'bo-only text');
+  bo.store.recordPingToHistory({ type: 'status', channelId: 'c', sentAt: '2026-01-01', expiresAt: '2030-01-01', content: 'bo-only ping' });
+  ada.store.addContact('dave', 'close'); ada.store.sendMessage('dave', 'ada', 'ada-only text');
+  ada.store.sendMessage('bo', 'ada', 'before, from ada'); bo.store.sendMessage('ada', 'bo', 'before, from bo');
+  // The same link sent to two people reaches both.
+  const link = 'https://example.org/shared';
+  for (const to of ['carol', 'ada']) {
+    const ref = bo.store.addAsset(`link-${to}`, { type: 'link', url: link, title: `Title for ${to}`, sharedInThread: to, sharedAt: '2026-01-01' });
+    bo.store.sendMessage(to, 'bo', `link for ${to}`, ref);
+  }
+  await connectTabs(ada, bo); await settle(); hush(false);
+  ok('B1 earlier messages from both sides end up on both', same(ada, bo, 'ada', 'bo') && thread(ada, 'ada', 'bo').length === 3, text(ada, 'ada', 'bo'));
+  const linked = thread(ada, 'ada', 'bo').find((m) => m.content === 'link for ada');
+  ok('B1 a link arrives with its message', ada.store.getAsset(linked?.assetRef)?.url === link && ada.store.getAsset(linked?.assetRef)?.title === 'Title for ada', ada.store.getAsset(linked?.assetRef)?.title);
+
+  hush(true);
+  ada.store.sendMessage('bo', 'ada', 'live from ada'); bo.store.sendMessage('ada', 'bo', 'live from bo');
+  bo.store.sendMessage('carol', 'bo', 'bo-only later'); ada.store.sendMessage('dave', 'ada', 'ada-only later');
+  await settle(); hush(false);
+  ok('B2 live messages arrive both ways, once each', same(ada, bo, 'ada', 'bo') && thread(ada, 'ada', 'bo').length === 5);
+  ok('B3 other threads, contacts and pings stay on their own device',
+    !/bo-only|carol/.test(stored(ada)) && !/ada-only|dave/.test(stored(bo)) && !ada.store.doc.store.pendingStructs && !bo.store.doc.store.pendingStructs);
+  ok('B3 each contact list is unchanged apart from the new contact', contacts(ada).join() === 'dave,bo' && contacts(bo).join() === 'carol,ada', `${contacts(ada)} / ${contacts(bo)}`);
+
+  hush(true);
+  await connectTabs(eve, ada);
+  eve.store.sendMessage('ada', 'eve', 'eve to ada'); bo.store.sendMessage('ada', 'bo', 'bo still live'); ada.store.sendMessage('bo', 'ada', 'ada still live');
+  await settle(); hush(false);
+  ok('B4 a second connection leaves the first one working', text(ada, 'ada', 'bo').includes('bo still live') && text(bo, 'ada', 'bo').includes('ada still live') && text(ada, 'ada', 'eve') === 'eve to ada');
+  ok('B4 …and passes nothing from one to the other', [...eve.store.threadsMap.keys()].join() === 'ada:eve' && contacts(eve).join() === 'ada' && !/bo-only|ada-only|from bo|still live/.test(stored(eve)));
+
+  hush(true);
+  const count = thread(bo, 'ada', 'bo').length;
+  const fromBo = thread(bo, 'ada', 'bo').filter((m) => m.senderId === 'bo').length;
+  ada.store.doc.transact(() => ada.store.threadsMap.delete('ada:bo')); await settle();
+  const kept = thread(bo, 'ada', 'bo').length === count;
+  await connectTabs(ada, bo); await settle(); hush(false);
+  ok('B5 deleting one copy does not touch the other', kept);
+  ok('B5 reconnecting brings back the other person\'s messages', thread(ada, 'ada', 'bo').length === fromBo && thread(bo, 'ada', 'bo').length === count, `${thread(ada, 'ada', 'bo').length} of ${fromBo}`);
+
+  hush(true);
+  eve.relay.disconnect(); await settle();
+  ada.store.sendMessage('eve', 'ada', 'sent into the gap'); await settle();
+  const onlyEveEnded = !ada.relay.isLiveWith('eve') && ada.relay.isLiveWith('bo');
+  ada.store.sendMessage('eve', 'ada', 'written while apart');
+  eve.relay.connect(); await until(() => eve.relay.getConnectionState() === 'registered');
+  await connectTabs(eve, ada); await settle(); hush(false);
+  ok('B6 when one person leaves, only their session ends', onlyEveEnded);
+  ok('B6 messages written while apart arrive on the next connection', text(eve, 'ada', 'eve') === 'eve to ada | sent into the gap | written while apart', text(eve, 'ada', 'eve'));
+
+  hush(true);
+  bo.store.removeContact('ada'); bo.store.sendMessage('ada', 'bo', 'after removal'); await settle();
+  ada.store.sendMessage('bo', 'ada', 'to someone who removed me'); await settle(); hush(false);
+  ok('B7 a removed contact gets nothing more', !stored(ada).includes('after removal') && !bo.relay.isLiveWith('ada'));
+  ok('B7 …and nothing more from them is added', !stored(bo).includes('to someone who removed me'));
+
+  // A peer that does not follow the rules.
+  hush(true);
+  const pat = await rawClient(url, '@pat');
+  pat.send({ type: 'CONNECTION_REQUEST', fromHandle: '@pat', toHandle: '@bo', requestId: 'p1' });
+  await until(() => bo.events.some(([e, d]) => e === 'connection_request' && d.requestId === 'p1'));
+  bo.store.addContact('pat', 'contact'); bo.relay.acceptConnectionRequest('p1', '@pat');
+  await until(() => pat.got('CONNECTION_ACCEPTED').length > 0);
+  pat.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@bo', v: 2, have: [], thread: 'bo:carol', contactId: 'carol', fromHandle: '@carol' });
+  const answered = await until(() => pat.got('CRDT_SYNC_ANSWER').length > 0);
+  await settle();
+  const heard = JSON.stringify(pat.q);
+  pat.send({ type: 'CRDT_UPDATE', toHandle: '@bo', v: 2, messages: [
+    { ...message('p1'), senderId: 'bo' }, { ...message('p2'), senderId: 'carol', thread: 'bo:carol' }, message('p1', 'changed'),
+    { ...message('p3'), link: { url: 'javascript:alert(1)' } },
+  ] });
+  await settle(); hush(false);
+  ok('B8 naming another thread gets nothing from it', answered && !/bo-only|carol/.test(heard), heard.slice(0, 200));
+  const fromPat = thread(bo, 'bo', 'pat');
+  ok('B8 received messages are recorded as the peer\'s, in the shared thread', fromPat.length === 3 && fromPat.every((m) => m.senderId === 'pat') && !thread(bo, 'bo', 'carol').some((m) => m.messageId === 'p2'));
+  ok('B8 a repeated id does not change a message', fromPat.find((m) => m.messageId === 'p1')?.content === 'text of p1');
+  ok('B8 a link that is not http or https is dropped', fromPat.length > 0 && !fromPat.some((m) => m.assetRef));
+
+  // Everything that leaves the client, frame by frame.
+  hush(true);
+  const rec = await rawClient(url, '@rec');
+  const rawFrames = []; rec.s.on('message', (m) => rawFrames.push(m.toString()));
+  const gus = await openTab('gus', url);
+  gus.store.addContact('hal', 'close');
+  const shareLink = (to, title) => gus.store.addAsset(`${to}-${title}`, { type: 'link', url: link, title, sharedInThread: to, sharedAt: '2026-01-01' });
+  gus.store.sendMessage('hal', 'gus', 'hal-only text', shareLink('hal', 'hal-only title'));
+  gus.store.sendMessage('rec', 'gus', 'early', shareLink('rec', 'rec title'));
+  rec.send({ type: 'CONNECTION_REQUEST', fromHandle: '@rec', toHandle: '@gus', requestId: 'g1' });
+  await until(() => gus.events.some(([e, d]) => e === 'connection_request' && d.requestId === 'g1'));
+  gus.store.addContact('rec', 'contact'); gus.relay.acceptConnectionRequest('g1', '@rec');
+  await until(() => rec.got('CONNECTION_ACCEPTED').length > 0);
+  rec.send({ type: 'CRDT_SYNC_OFFER', toHandle: '@gus', v: 2, have: [] });
+  await until(() => rec.got('CRDT_UPDATE').length > 0);
+  const quietFrom = rawFrames.length;
+  gus.store.sendMessage('hal', 'gus', 'hal-only later'); gus.store.addContact('ivy', 'close'); gus.store.updateContactTier('hal', 'contact'); gus.store.removeContact('ivy');
+  gus.store.sendPing('general', 'gus', 'status', 'ping-only text'); gus.store.joinChannel('club'); gus.store.setPreferences({ ...gus.store.defaultPreferences(), guardianHandle: 'hal' });
+  shareLink('', 'saved-only title');
+  await settle();
+  const nothingSent = rawFrames.length === quietFrom;
+  gus.store.sendMessage('rec', 'gus', 'late'); await settle();
+  // The other direction of the handshake: this client asks.
+  gus.relay.disconnect(); await settle(); gus.relay.connect(); await until(() => gus.relay.getConnectionState() === 'registered');
+  gus.relay.sendConnectionRequest('@rec').catch(() => {});
+  await until(() => rec.got('CONNECTION_REQUEST_INCOMING').length > 0);
+  rec.send({ type: 'CONNECTION_ACCEPT', requestId: rec.got('CONNECTION_REQUEST_INCOMING')[0].requestId, fromHandle: '@gus', toHandle: '@rec' });
+  await until(() => rec.got('CRDT_SYNC_OFFER').length > 0);
+  const held = rec.got('CRDT_UPDATE').flatMap((m) => m.messages.map((x) => x.messageId));
+  rec.send({ type: 'CRDT_SYNC_ANSWER', toHandle: '@gus', v: 2, have: [held[0]] }); await settle();
+  hush(false);
+  const keys = (o) => Object.keys(o).sort().join();
+  const frames = rawFrames.map((m) => JSON.parse(m)).filter((m) => m.type.startsWith('CRDT'));
+  const shape = { CRDT_SYNC_OFFER: 'fromHandle,have,toHandle,type,v', CRDT_SYNC_ANSWER: 'fromHandle,have,toHandle,type,v', CRDT_UPDATE: 'fromHandle,messages,toHandle,type,v' };
+  const sent = frames.flatMap((m) => m.messages ?? []);
+  ok('B11 changes outside the shared thread send nothing at all', nothingSent);
+  ok('B11 every sync frame has exactly the expected fields', new Set(frames.map((m) => m.type)).size === 3 && frames.every((m) => keys(m) === shape[m.type]), [...new Set(frames.map(keys))].join(' ; '));
+  ok('B11 every message has exactly the expected fields', sent.map((m) => m.content).join() === 'early,late,late'
+    && sent.every((m) => keys(m) === (m.link ? 'content,link,messageId,sentAt' : 'content,messageId,sentAt')) && sent.filter((m) => m.link).every((m) => keys(m.link) === 'title,url'), [...new Set(sent.map(keys))].join(' ; '));
+  ok('B11 a link carries the title given in this thread', sent.find((m) => m.link)?.link.title === 'rec title');
+  ok('B11 nothing from elsewhere appears in any frame', !/hal|ivy|-only|club|guardian/.test(rawFrames.join('\n')));
+  hush(true); gus.relay.disconnect(); rec.close(); hush(false);
+
+  // A long thread, every message at the composer's limit, in a three-byte script.
+  hush(true);
+  const zed = await openTab('zed', url); const yan = await openTab('yan', url);
+  yan.store.doc.transact(() => yan.store.getOrCreateThread('zed').push(
+    Array.from({ length: 3000 }, (_, i) => ({ ...message(`y${i}`, '世'.repeat(2000)), senderId: 'yan' }))));
+  await connectTabs(zed, yan);
+  const whole = await until(() => thread(zed, 'yan', 'zed').length === 3000, 15000);
+  hush(false);
+  ok('B9 a thread of 3,000 full-length messages arrives whole', whole && zed.relay.isRelayConnected() && yan.relay.isRelayConnected(), String(thread(zed, 'yan', 'zed').length));
+
+  // Saved threads that do not include this user's handle.
+  hush(true);
+  const wes = await openTab('wes', url);
+  wes.store.sendMessage('ada', 'wes', 'own text');
+  wes.store.doc.transact(() => {
+    const other = new wes.Y.Array(); wes.store.threadsMap.set('bo:carol', other);
+    other.push([{ ...message('o1', 'unrelated text'), senderId: 'bo', assetRef: 'o-link' }]);
+    wes.store.assetsMap.set('o-link', { type: 'link', url: 'https://example.org/unrelated', sharedInThread: 'carol', sharedAt: '' });
+  });
+  // An update whose predecessor never arrived can never be applied.
+  const gap = new wes.Y.Doc(); gap.getMap('threads').set('x:y', 'first');
+  const before = wes.Y.encodeStateVector(gap); gap.getMap('threads').set('x:z', 'unrelated leftovers');
+  wes.Y.applyUpdate(wes.store.doc, wes.Y.encodeStateAsUpdate(gap, before));
+  wes.store.backfillTrustGraphFromThreads();
+  const found = wes.store.getUnusedData();
+  const exported = JSON.stringify(wes.store.exportLocalState().threads);
+  await wes.store.deleteUnusedData(); hush(false);
+  ok('B10 such a thread is counted, left out of the export, and adds no contact', found.threads === 1 && found.unreadable && !exported.includes('unrelated') && exported.includes('own text') && contacts(wes).join() === 'ada', contacts(wes).join());
+  ok('B10 deleting it removes its text and links, and keeps the user\'s own', !stored(wes).includes('unrelated') && wes.store.getUnusedData().threads === 0 && !wes.store.getUnusedData().unreadable && text(wes, 'ada', 'wes') === 'own text');
+
+  hush(true);
+  for (const t of [ada, bo, eve, zed, yan, wes]) t.relay.disconnect();
+  pat.close(); srv.kill(); await sleep(100); hush(false);
+}
+
 let failed = false;
-try { await part1(); await part2(); await part3(); }
+try { await part1(); await part2(); await part3(); await part4(); }
 catch (err) { hush(false); failed = true; console.error('test run aborted:', err); }
 finally { rmSync(work, { recursive: true, force: true }); }
 

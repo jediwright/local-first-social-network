@@ -66,11 +66,11 @@ function client() {
     s.on('error', rej);
   });
 }
-// A sync update shaped like the browser client's: bytes as a JSON array of numbers.
-function updateOfWireSize(bytes) {
-  const n = Math.floor(bytes / 3.63); const arr = new Array(n);
-  for (let i = 0; i < n; i++) arr[i] = (i * 31) & 255;
-  return arr;
+// A sync message shaped like the browser client's, padded to roughly `bytes` on the wire.
+function messagesOfWireSize(bytes) {
+  const one = { messageId: 'm-00000000', sentAt: '2026-01-01T00:00:00.000Z', content: 'x'.repeat(2000) };
+  const n = Math.floor(bytes / (JSON.stringify(one).length + 1));
+  return Array.from({ length: n }, (_, i) => ({ ...one, messageId: `m-${String(i).padStart(8, '0')}` }));
 }
 
 try {
@@ -89,15 +89,15 @@ try {
   ok('alice and bob are connected', !!(await alice.next('CONNECTION_ACCEPTED')));
 
   // Under the limit: delivered intact.
-  const under = updateOfWireSize(3.9 * 1024 * 1024);
-  const underMsg = JSON.stringify({ type: 'CRDT_UPDATE', toHandle: '@bob', update: under });
+  const under = messagesOfWireSize(3.9 * 1024 * 1024);
+  const underMsg = JSON.stringify({ type: 'CRDT_UPDATE', toHandle: '@bob', v: 2, messages: under });
   ok('test message is under the limit', underMsg.length < LIMIT, `${underMsg.length} bytes`);
   alice.send(underMsg);
   const got = await bob.next('CRDT_UPDATE', 8000);
-  ok('message under the limit is delivered intact', got?.fromHandle === '@alice' && got?.update?.length === under.length && got.update[12345] === under[12345]);
+  ok('message under the limit is delivered intact', got?.fromHandle === '@alice' && got?.messages?.length === under.length && got.messages[1234].messageId === under[1234].messageId);
 
   // Over the limit: that connection is closed with 1009, nothing is delivered.
-  const over = JSON.stringify({ type: 'CRDT_UPDATE', toHandle: '@bob', update: updateOfWireSize(5 * 1024 * 1024) });
+  const over = JSON.stringify({ type: 'CRDT_UPDATE', toHandle: '@bob', v: 2, messages: messagesOfWireSize(5 * 1024 * 1024) });
   ok('test message is over the limit', over.length > LIMIT, `${over.length} bytes`);
   carol.send(over);
   const code = await carol.closed();
@@ -108,9 +108,9 @@ try {
 
   // Others unaffected.
   ok('other clients stay connected', alice.closeCode() === null && bob.closeCode() === null);
-  alice.send({ type: 'CRDT_UPDATE', toHandle: '@bob', update: [1, 2, 3] });
+  alice.send({ type: 'CRDT_UPDATE', toHandle: '@bob', v: 2, messages: [1, 2, 3] });
   const small = await bob.next('CRDT_UPDATE');
-  ok('other clients can still exchange messages', small?.fromHandle === '@alice' && small?.update?.length === 3);
+  ok('other clients can still exchange messages', small?.fromHandle === '@alice' && small?.messages?.length === 3);
   const again = await client();
   again.send({ type: 'REGISTER_HANDLE', handle: '@carol' });
   ok('released handle can be registered again', !!(await again.next('HANDLE_REGISTERED')));

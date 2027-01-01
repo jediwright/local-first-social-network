@@ -48,7 +48,7 @@ const BANNER_CONTENT: Record<Exclude<BannerVariant, 'hidden'>, { bg: string; tex
     text: 'text-neutral-700',
     icon: '◌',
     message: 'You\'re offline',
-    sub: 'Your local data is fully available. Changes sync when you reconnect.',
+    sub: 'Your local data is fully available. Messages send when you next connect with someone.',
   },
 };
 

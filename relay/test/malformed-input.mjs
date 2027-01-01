@@ -110,7 +110,7 @@ try {
     // Sync messages are forwarded only inside an accepted connection, so make one.
     a.send({ type: 'CONNECTION_REQUEST', fromHandle: '@alice', toHandle: '@bystander', requestId: 'pair-1' }); await bystander.next('CONNECTION_REQUEST_INCOMING');
     bystander.send({ type: 'CONNECTION_ACCEPT', requestId: 'pair-1', fromHandle: '@alice', toHandle: '@bystander' }); await a.next('CONNECTION_ACCEPTED');
-    a.send({ type: 'CRDT_UPDATE', toHandle: '@bystander', update: [1, 2, 3] });
+    a.send({ type: 'CRDT_UPDATE', toHandle: '@bystander', v: 2, messages: [1, 2, 3] });
     const got = await bystander.next('CRDT_UPDATE');
     ok('relay still routes a normal message afterwards', got?.fromHandle === '@alice');
     a.s.close(); bystander.s.close();

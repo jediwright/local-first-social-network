@@ -58,7 +58,7 @@ client (Y.js / IndexedDB)
 **Three operations go through the relay:**
 
 1. Connection request — client A signals intent to client B; the relay passes the request and the answer
-2. Thread sync — CRDT merge of thread history between connected clients, and the live updates that follow while both are online
+2. Thread sync — connected clients exchange the one thread two people share, and new messages follow while both are online. Each client sends only messages its own user wrote in that thread
 3. Channel discovery — lightweight interest-channel presence signal, no content stored server-side
 
 The relay forwards sync messages only between two people whose connection request was accepted, and only while both are still connected to it. When either one leaves, it forgets the connection. It keeps no copy of what it forwards. Your threads, pings, and contact list are yours — before they're anyone else's.
@@ -87,7 +87,7 @@ Each of these three operations is a *crossing*: a moment where data leaves the d
 - Full conversation history, owned locally
 - Persists offline — readable after any prior online session
 - Asset library — links and files shared in threads, searchable
-- Messages sorted by timestamp; CRDT merge preserves order across devices
+- Messages sorted by timestamp; each message is added once, in any order of arrival
 
 **Contacts**
 - Trust graph stored locally as Y.Map
@@ -98,7 +98,7 @@ Each of these three operations is a *crossing*: a moment where data leaves the d
 **Connection**
 - Share link: `localfirst.social/#/connect/@handle` — opens app pre-filled for new and existing users
 - Profile card share button copies your link to clipboard
-- CRDT sync merges thread history from both sides
+- Connecting brings together both sides of the thread you share; everything else stays on your device
 
 ---
 
@@ -167,7 +167,7 @@ node relay/test/smoke.mjs            # basic relay responses and forwarding (all
 node relay/test/pairing.mjs          # which messages the relay forwards between two handles
 node relay/test/malformed-input.mjs  # the relay refuses malformed messages and keeps running
 node relay/test/payload-limit.mjs    # the 4 MiB message limit
-node test/sync-guards.mjs            # who the client will sync with
+node test/sync-guards.mjs            # who the client will sync with, and what it sends them
 ```
 
 `test/sync-guards.mjs` replaces IndexedDB with a stub, so persistence is not covered. The two memory measurements in `relay/test/payload-limit.mjs` are taken on Linux only.
@@ -209,7 +209,7 @@ The architectural argument: a social network where the user owns the graph, the 
 
 **November 2026.** The relay now forwards sync messages only between two people whose connection request was accepted, and forgets a connection when either one leaves. The client acts on handshake and sync messages only inside a connection the user took part in.
 
-**December 2026: sync is paused.** The production relay is not passing messages between people while I change what a connection shares, so that only the thread two people have in common crosses. Connection requests and channels still work, and everything on your device stays there.
+**December 2026.** I paused sync on December 30 to change what a connection shares, and this version turns it back on. Two connected people now exchange the messages in the thread they share, each sending only what they wrote. The Y.js document stays on the device. Everyone needs the current version of the app to sync: the relay refuses the earlier format.
 
 **Phase 4 governance retrofit in progress (September 2026).** The relay and connection protocol already work; what's being added is the governance layer around them, under [`SEAM_DECISIONS.md`](SEAM_DECISIONS.md). The most visible change coming: connecting with someone will no longer automatically sync thread history. Accepting a request makes you *connected*; sharing history requires the user to set a trust level themselves. Every relay operation will also write a local record of what crossed and why.
 

@@ -10,3 +10,4 @@ export function leaveChannels(channelIds: string[]): void;
 export function on(event: string, handler: Function): () => void;
 export function getConnectionState(): RelayState;
 export function isRelayConnected(): boolean;
+export function isLiveWith(handle: string): boolean;
