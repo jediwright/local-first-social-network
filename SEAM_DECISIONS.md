@@ -1,6 +1,6 @@
 # SocialPings — Phase 4 Seam Decisions
 
-**Status:** LOCKED 2026-09-03, revision 2 (supersedes r1 of 2026-09-02)
+**Status:** LOCKED 2027-01-01, revision 3 (supersedes r2 of 2026-09-03)
 **Governs:** All Phase 4 (relay + connection protocol) sessions on `jediwright/local-first-social-network`
 **Baseline:** repo HEAD `9860e12` (2026-04-29), deployed at localfirst.social
 **Source:** `socialpings-next-steps-spec_2026-09-02.md` §Phase 4, §Open Questions; pre-build seam-decision session 2026-09-02/03
@@ -107,11 +107,42 @@ Gate table:
 
 ---
 
+## S4-6 — A thread sync carries only messages the sender wrote
+
+**Decided:** 2026-12-31, J. Wright. First stated in the Decision Record of [PR #8](https://github.com/jediwright/local-first-social-network/pull/8), merged the same day.
+
+**Decision.** When two people sync, each device sends only the messages its own user wrote in the one thread the two share, plus a link attached to one of those messages. The Y.js document, and any encoded update of it, stays on the device. Each device also sends the ids of the other person's messages it already holds in that thread, so they are not sent again.
+
+**Alternative considered.** One shared Y.js document per contact. It has edits, reactions and read receipts built in and is closer to a later Keyhive move, but it lets either person change or delete the other's copy.
+
+**Rationale.** A person can only send what is theirs to send. Nothing a contact does can change or delete this user's copy.
+
+**Consequences accepted.**
+- Edits, reactions and read receipts each need their own message type.
+- A contact can't restore this user's own messages after a lost device.
+- Everyone needs a client that speaks the current format (`SYNC_VERSION` 2). The relay refuses any other.
+
+**Scope.** This settles *what* a `thread-sync` crossing carries. It does not change *when* one may happen: S4-1 and its gate table stand as written.
+
+**Known mismatch with S4-1, recorded 2027-01-01 at `0f5a700`.** The running code does not yet follow S4-1a. When a request is accepted, the requester's device adds the other person at tier `contact` if there is no entry, and the exchange starts without a separate step by either user. `canCross()`, `grantedBy` and the crossing records are not built. This predates S4-6. It is recorded here as unfinished Phase 4 work, not as an accepted change to S4-1.
+
+**Not decided here.**
+- Whether pings should reach contacts. Today they do not.
+- Whether `close` and `contact` should share different things. Today both share the same thread.
+
+**Implications for build sessions.**
+- `src/lib/threadSync.js` decides what crosses. `mayShareThread()` is the check `canCross()` replaces when the gate is built.
+- The rules that hold this decision in place are listed in `CONTRIBUTING.md` under "Sync and replication semantics". Loosening one needs a new seam-decision session.
+- In S4-5 assertion (5), "history merges" means each side ends up with both people's messages in the shared thread.
+
+---
+
 ## Change log
 
 | Date | Rev | Change |
 |---|---|---|
 | 2026-09-02 | r1 | Initial lock, S4-1 through S4-5, written against the spec's stated phase state. |
 | 2026-09-03 | r2 | Retrofit notice added after repo verification at HEAD `9860e12`. S4-1 amended (S4-1a: connection/trust separation, pending-entry root case, gate table). S4-4 retry-policy correction. S4-5 reframed as regression + new assertions. All implications rewritten against actual symbols. |
+| 2027-01-01 | r3 | S4-6 added: what a thread sync carries, decided 2026-12-31. Mismatch between the running code and S4-1a recorded. S4-1 through S4-5 unchanged. |
 
 *Systems of Thought / J. Wright. AI-collaborative synthesis, human authorial responsibility held by J. Wright.*
