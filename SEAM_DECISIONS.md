@@ -1,6 +1,6 @@
 # SocialPings — Phase 4 Seam Decisions
 
-**Status:** LOCKED 2027-01-01, revision 4 (supersedes r3 of 2027-01-01)
+**Status:** LOCKED 2027-01-01, revision 5 (supersedes r4 of 2027-01-01)
 **Governs:** All Phase 4 (relay + connection protocol) sessions on `jediwright/local-first-social-network`
 **Baseline:** repo HEAD `9860e12` (2026-04-29), deployed at localfirst.social
 **Source:** `socialpings-next-steps-spec_2026-09-02.md` §Phase 4, §Open Questions; pre-build seam-decision session 2026-09-02/03
@@ -183,6 +183,42 @@ Until then `canCross()` decides but writes no record. This replaces the unfinish
 
 ---
 
+## S4-8 — Blocking a handle stops its requests
+
+**Decided:** 2027-01-01, J. Wright.
+
+**Decision.** Blocking is this user's own act, on their own device, against a handle.
+
+1. **What a block does.** It removes the contact and any choice to share with them. Nothing more is sent to that handle and nothing more is taken from it. While the block stands, a connection request from that handle is not shown and cannot be accepted, and this user cannot send one to it without unblocking first.
+2. **The other person is not told.** The device sends no reply of any kind. To them it looks like a request nobody answered.
+3. **It lasts until the user removes it.** Blocked handles are listed in Contacts, each with an Unblock button. Unblocking only lets requests through again. It brings back neither the contact nor the sharing.
+4. **Messages already on the device stay.** Blocking deletes nothing on either side.
+5. **A block wins over a contact.** If a handle is both blocked and a contact when the app loads, the contact is removed.
+6. **It is kept on the device.** The relay is not told who is blocked and does nothing differently.
+
+**Alternative considered.** Declining a blocked person's requests automatically. They would get an answer at once, every time, which tells them they are blocked. Having the relay refuse them would also work, but the relay would then hold a record of who has blocked whom (S4-4).
+
+**Rationale.** A person decides who can reach them, without having to answer for it.
+
+**Consequences accepted.**
+- A block applies to the handle, not the person. Handles are not proven (`KNOWN_LIMITS.md` entries 2 and 3): someone blocked can ask again under another handle, and anyone else who takes up a blocked handle is blocked too.
+- Someone blocked can still see whether the handle is online, because the relay says when a handle is not found.
+- Someone who was connected when they were blocked isn't told either. Their app still shows the connection and, if they share, still says their messages are being sent. This device ignores them. The same is true if they accept a request this user sent before blocking them.
+- If the two connect again after an unblock and the other person shares, their messages from the time of the block can arrive then.
+- Blocking and unblocking take effect in the tab where they are done. Another tab open on the same device carries on as before until it reloads, as in S4-7.
+- People blocked in earlier versions, where the handle was saved and never checked, become blocked when the app first loads this version. Anyone among them who was accepted again since is removed from the contacts, and can be unblocked.
+
+**Not decided here.** Blocking someone straight from a request, without connecting first. Including blocked handles in the data export. Blocking in channels and pings, which carry nothing between people today.
+
+**Implications for build sessions.**
+- Blocked handles are kept in a top-level Y.js map, `doc.getMap('blocked')`, keyed by the handle without its `@`. Each entry has `blockedAt`, or `null` for a block carried over from an earlier version. One entry per handle means blocks made in two tabs both survive.
+- `blockContact()` in `src/store/ydoc.ts` adds the block and removes the contact in one transaction. `prepareTrustGraph()` moves the earlier `blocked_handles` list into the map and applies point 5.
+- `src/lib/relay.js` checks the map when a request arrives, before one is accepted, and before one is sent.
+- The S4-1 gate table and `canCross()` do not change. Someone blocked has no trust entry, so the gate already fails closed.
+- This replaces nothing in S4-1 through S4-7.
+
+---
+
 ## Change log
 
 | Date | Rev | Change |
@@ -191,5 +227,6 @@ Until then `canCross()` decides but writes no record. This replaces the unfinish
 | 2026-09-03 | r2 | Retrofit notice added after repo verification at HEAD `9860e12`. S4-1 amended (S4-1a: connection/trust separation, pending-entry root case, gate table). S4-4 retry-policy correction. S4-5 reframed as regression + new assertions. All implications rewritten against actual symbols. |
 | 2027-01-01 | r3 | S4-6 added: what a thread sync carries, decided 2026-12-31. Mismatch between the running code and S4-1a recorded. S4-1 through S4-5 unchanged. |
 | 2027-01-01 | r4 | S4-7 added: sharing is a separate step taken by each person. Crossing records remain unbuilt, with three questions listed. S4-1 through S4-6 unchanged. |
+| 2027-01-01 | r5 | S4-8 added: blocking a handle stops its requests. S4-1 through S4-7 unchanged. |
 
 *Systems of Thought / J. Wright. AI-collaborative synthesis, human authorial responsibility held by J. Wright.*
