@@ -79,7 +79,7 @@ export function App() {
   const [onboarded, setOnboarded] = useState(false)
   const [selectedChannel, setSelectedChannel] = useState('general')
   const [showConnect, setShowConnect] = useState(false)
-  const [incomingRequests, setIncomingRequests] = useState<Array<{requestId: string, fromHandle: string}>>([])
+  const [incomingRequests, setIncomingRequests] = useState<Array<{requestId: string, fromHandle: string, closed?: boolean}>>([])
   const [notice, setNotice] = useState<AppNotice | null>(null)
   const [viewing, setViewing] = useState<string | null>(null)
   const [listRequests, setListRequests] = useState(0)  // taps on Threads while already there
@@ -94,6 +94,8 @@ export function App() {
   // Messages that arrived with the connection say more than the connection does
   function announceConnected(handle: string) {
     const peer = handle.replace(/^@/, '').toLowerCase()
+    // Any other request from them has nothing left to ask
+    setIncomingRequests(prev => prev.filter(r => r.fromHandle !== `@${peer}`))
     setNotice(prev => prev?.kind === 'messages' && prev.peer === peer ? prev : { kind: 'connected', peer })
   }
 
@@ -148,8 +150,12 @@ export function App() {
       setIncomingRequests(prev => {
         if (prev.some(r => r.requestId === data.requestId)) return prev
         setShowConnect(true)
-        return [...prev, data]
+        // A new request replaces an expired one from the same person
+        return [...prev.filter(r => !(r.closed && r.fromHandle === data.fromHandle)), data]
       })
+    })
+    const unsubClosed = on('connection_request_closed', (data: {requestId: string, fromHandle: string}) => {
+      setIncomingRequests(prev => prev.map(r => r.requestId === data.requestId && r.fromHandle === data.fromHandle ? { ...r, closed: true } : r))
     })
     
     // Always-on connection accepted listener — show toast on initiator side
@@ -159,7 +165,7 @@ export function App() {
         setTimeout(() => announceConnected(data.byHandle), 400)
       }
     })
-    return () => { unsubRequest(); unsubAccepted() }
+    return () => { unsubRequest(); unsubClosed(); unsubAccepted() }
   }, [])
   useEffect(() => {
     const hash = window.location.hash

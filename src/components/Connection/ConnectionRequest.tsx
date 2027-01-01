@@ -21,6 +21,7 @@ import { canCross } from '../../store/ydoc';
 interface IncomingRequest {
   requestId: string;
   fromHandle: string;
+  closed?: boolean; // it can no longer be answered
 }
 
 interface OutboundState {
@@ -40,11 +41,14 @@ function IncomingRequestCard({
   onDismiss: (requestId: string) => void;
   onConnected?: (handle: string) => void;
 }) {
-  const [status, setStatus] = useState<'pending' | 'accepting' | 'rejecting' | 'done'>('pending');
+  const [status, setStatus] = useState<'pending' | 'accepting' | 'rejecting' | 'closed'>('pending');
 
   function handleAccept() {
+    if (!acceptConnectionRequest(request.requestId, request.fromHandle)) {
+      setStatus('closed');
+      return;
+    }
     setStatus('accepting');
-    acceptConnectionRequest(request.requestId, request.fromHandle);
     setTimeout(() => {
       onDismiss(request.requestId);
       onConnected?.(request.fromHandle.replace(/^@/, ''));
@@ -52,8 +56,11 @@ function IncomingRequestCard({
   }
 
   function handleReject() {
+    if (!rejectConnectionRequest(request.requestId, request.fromHandle)) {
+      setStatus('closed');
+      return;
+    }
     setStatus('rejecting');
-    rejectConnectionRequest(request.requestId, request.fromHandle.replace(/^@/, ''));
     setTimeout(() => onDismiss(request.requestId), 600);
   }
 
@@ -71,6 +78,19 @@ function IncomingRequestCard({
     return (
       <div className="rounded-2xl border border-neutral-200 bg-neutral-50 p-4">
         <p className="text-sm text-neutral-500">Request declined.</p>
+      </div>
+    );
+  }
+
+  if (status === 'closed' || request.closed) {
+    return (
+      <div className="rounded-2xl border border-neutral-200 bg-neutral-50 p-4">
+        <p className="text-sm text-neutral-700">
+          {request.fromHandle} asked to connect, but the request has expired. To connect, send them one.
+        </p>
+        <button onClick={() => onDismiss(request.requestId)} className="text-xs text-neutral-500 mt-1 underline">
+          Dismiss
+        </button>
       </div>
     );
   }
