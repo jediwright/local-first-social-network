@@ -17,6 +17,7 @@ import {
   defaultPreferences,
   generateAvatarColor,
 } from '../../store/ydoc'
+import HomeScreenTip from '../shared/HomeScreenTip'
 
 const AVATAR_COLORS = [
   { hex: '#6366f1', label: 'Indigo' },
@@ -119,6 +120,7 @@ export function ProfileSetup({ onComplete }: ProfileSetupProps) {
         {/* Step: Name */}
         {step === 'name' && (
           <div className="space-y-6">
+            <HomeScreenTip hasProfile={false} />
             <div>
               <h1 className="text-xl font-semibold text-white mb-1">What should we call you?</h1>
               <p className="text-gray-400 text-sm">This is how you'll appear to connections. You can change it later.</p>

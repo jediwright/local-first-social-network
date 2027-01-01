@@ -10,7 +10,7 @@
  * Pings / Threads / Channels / Contacts (built in Phase 2+).
  */
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useDocumentReady, useIdentity, useProfileComplete, usePreferences } from './hooks/useYjs'
 import { ProfileSetup } from './components/Profile/ProfileSetup'
 import { ProfileView } from './components/Profile/ProfileView'
@@ -21,8 +21,12 @@ import OfflineBanner from './components/shared/OfflineBanner'
 import { connect as relayConnect, on } from './lib/relay'
 import OnlineStatus from './components/shared/OnlineStatus'
 import ConnectionRequest from './components/Connection/ConnectionRequest'
-import ConnectionToast from './components/shared/ConnectionToast'
+import Notice from './components/shared/Notice'
+import { useInbox } from './hooks/useInbox'
 import ContactsView from './components/Contacts/ContactsView'
+
+/** What the notice under the top bar is about: a new connection, or new messages. */
+type AppNotice = { kind: 'connected' | 'messages', peer: string }
 
 type View = 'pings' | 'threads' | 'channels' | 'contacts' | 'profile'
 
@@ -55,10 +59,44 @@ export function App() {
   const [selectedChannel, setSelectedChannel] = useState('general')
   const [showConnect, setShowConnect] = useState(false)
   const [incomingRequests, setIncomingRequests] = useState<Array<{requestId: string, fromHandle: string}>>([])
-  const [connectionToast, setConnectionToast] = useState<string | null>(null)
+  const [notice, setNotice] = useState<AppNotice | null>(null)
+  const [viewing, setViewing] = useState<string | null>(null)
+  const inbox = useInbox()
+  const counted = useRef<Map<string, number> | null>(null)
   const prefs = usePreferences()
   const [pendingThreadHandle, setPendingThreadHandle] = useState<string | null>(null)
   const [pendingConnectHandle, setPendingConnectHandle] = useState<string | null>(null)
+
+  // Messages that arrived with the connection say more than the connection does
+  function announceConnected(handle: string) {
+    const peer = handle.replace(/^@/, '').toLowerCase()
+    setNotice(prev => prev?.kind === 'messages' && prev.peer === peer ? prev : { kind: 'connected', peer })
+  }
+
+  function openThread(peer: string) {
+    setNotice(null)
+    setPendingThreadHandle(peer)
+    setView('threads')
+  }
+
+  // Say so when messages arrive in a thread that is not on screen. What was
+  // already saved when the app opened only shows as a number.
+  useEffect(() => {
+    if (!ready) return
+    const before = counted.current
+    counted.current = new Map(inbox.map(t => [t.peer, t.received]))
+    if (!before) return
+    const grown = inbox.find(t => t.peer !== viewing && t.unread > 0 && t.received > (before.get(t.peer) ?? 0))
+    if (grown) setNotice({ kind: 'messages', peer: grown.peer })
+  }, [ready, inbox, viewing])
+
+  // Opening the thread answers the notice about it
+  useEffect(() => {
+    setNotice(prev => prev && prev.peer === viewing ? null : prev)
+  }, [viewing])
+
+  const unreadTotal = inbox.reduce((n, t) => n + t.unread, 0)
+  const noticeUnread = inbox.find(t => t.peer === notice?.peer)?.unread ?? 0
 
   // Connect to relay once profile is ready
   useEffect(() => {
@@ -88,7 +126,7 @@ export function App() {
     const unsubAccepted = on('connection_accepted', (data: {byHandle: string}) => {
       if (data.byHandle) {
         setShowConnect(false)
-        setTimeout(() => setConnectionToast(prev => prev ?? data.byHandle.replace(/^@/, '')), 400)
+        setTimeout(() => announceConnected(data.byHandle), 400)
       }
     })
     return () => { unsubRequest(); unsubAccepted() }
@@ -144,10 +182,21 @@ export function App() {
         )}
       </header>
 
+      {notice && (
+        <Notice
+          text={notice.kind === 'connected'
+            ? `@${notice.peer} is now in your circle`
+            : noticeUnread > 1 ? `${noticeUnread} new messages from @${notice.peer}` : `New message from @${notice.peer}`}
+          actionLabel={notice.kind === 'connected' ? 'Start a thread' : 'Open'}
+          onAction={notice.peer === viewing ? undefined : () => openThread(notice.peer)}
+          onDismiss={() => setNotice(null)}
+        />
+      )}
+
       {/* Connect modal */}
       {showConnect && (
         <div className="absolute top-14 right-4 z-50 w-80">
-          <ConnectionRequest onConnected={(handle) => { setShowConnect(false); setTimeout(() => setConnectionToast(prev => prev ?? handle), 400) }} incomingRequests={incomingRequests} onDismissRequest={(id: string) => setIncomingRequests(prev => prev.filter(r => r.requestId !== id))} initialHandle={pendingConnectHandle ?? undefined} />
+          <ConnectionRequest onConnected={(handle) => { setShowConnect(false); setTimeout(() => announceConnected(handle), 400) }} incomingRequests={incomingRequests} onDismissRequest={(id: string) => setIncomingRequests(prev => prev.filter(r => r.requestId !== id))} initialHandle={pendingConnectHandle ?? undefined} />
       </div>
       )}
 
@@ -162,23 +211,10 @@ export function App() {
             />
           </div>
         )}
-        {view === 'threads'  && <ThreadsView initialThreadHandle={pendingThreadHandle || undefined} onThreadOpened={() => setPendingThreadHandle(null)} />}
-        {view === 'contacts' && <ContactsView onOpenThread={(id) => { setPendingThreadHandle(id); setView('threads') }} />}
+        {view === 'threads'  && <ThreadsView openHandle={pendingThreadHandle || undefined} onThreadOpened={() => setPendingThreadHandle(null)} onViewing={setViewing} />}
+        {view === 'contacts' && <ContactsView onOpenThread={openThread} />}
         {view === 'profile'  && <ProfileView />}
       </main>
-
-      {/* Connection toast */}
-      {connectionToast && (
-        <ConnectionToast
-          handle={connectionToast}
-          onStartThread={(handle) => {
-            setConnectionToast(null)
-            setPendingThreadHandle(handle)
-            setView('threads')
-          }}
-          onDismiss={() => setConnectionToast(null)}
-        />
-      )}
 
       {/* Bottom nav */}
       <nav className="border-t border-gray-800 flex shrink-0">
@@ -196,7 +232,14 @@ export function App() {
             disabled={phase > 4}
             title={phase > 3 ? `Phase ${phase}` : label}
           >
-            <span className="text-base leading-none">{icon}</span>
+            <span className="relative text-base leading-none">
+              {icon}
+              {id === 'threads' && unreadTotal > 0 && (
+                <span aria-label={`${unreadTotal} unread`} className="absolute -top-1 left-full ml-1 min-w-[1rem] h-4 px-1 rounded-full bg-indigo-600 text-white text-[10px] leading-4 text-center">
+                  {unreadTotal > 99 ? '99+' : unreadTotal}
+                </span>
+              )}
+            </span>
             <span>{label}</span>
           </button>
         ))}
